@@ -140,6 +140,22 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     return prefix;
   }
 
+  String _extractDd(Map<String, dynamic>? r, String k) {
+    if (r != null) {
+      final ymd = (r['일자코드'] ?? '').toString().trim();
+      if (ymd.length >= 8) return ymd.substring(6, 8);
+    }
+    final prefix = k.split(':').first;
+    if (prefix.length == 8) return prefix.substring(6, 8);
+    return prefix.padLeft(2, '0');
+  }
+
+  String _normalizeFlt(String f) {
+    final s = f.trim().toUpperCase();
+    final m = RegExp(r'^([A-Z0-9]{2})0+(\d+[A-Z]?)$').firstMatch(s);
+    return m != null ? '${m.group(1)}${m.group(2)}' : s;
+  }
+
   String _getStandZone(Map<String, dynamic> r) {
     final digits = (r['주기장'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
     final n = int.tryParse(digits) ?? 0;
@@ -190,22 +206,30 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     return '$dd:$flt';
   }
 
+  String _normRowKey(Map<String, dynamic> r) {
+    final ymd = (r['일자코드'] ?? '').toString().trim();
+    final flt = _normalizeFlt((r['편명'] ?? '').toString());
+    if (ymd.length == 8) return '$ymd:$flt';
+    final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
+    return '$dd:$flt';
+  }
+
+  String _normLegacyRowKey(Map<String, dynamic> r) {
+    final ymd = (r['일자코드'] ?? '').toString().trim();
+    final flt = _normalizeFlt((r['편명'] ?? '').toString());
+    final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
+    return '$dd:$flt';
+  }
+
   bool _isInMyJob(Map<String, dynamic> r) {
-    final full = _rowKey(r);
-    final legacy = _legacyRowKey(r);
-    return _todoKeys.contains(full) ||
-        _doneKeys.contains(full) ||
-        _todoKeys.contains(legacy) ||
-        _doneKeys.contains(legacy);
+    final candidates = {_rowKey(r), _legacyRowKey(r), _normRowKey(r), _normLegacyRowKey(r)};
+    return candidates.any((c) => _todoKeys.contains(c) || _doneKeys.contains(c));
   }
 
   void _removeFromMyJob(Map<String, dynamic> r) {
-    final full = _rowKey(r);
-    final legacy = _legacyRowKey(r);
-    _todoKeys.remove(full);
-    _todoKeys.remove(legacy);
-    _doneKeys.remove(full);
-    _doneKeys.remove(legacy);
+    final candidates = {_rowKey(r), _legacyRowKey(r), _normRowKey(r), _normLegacyRowKey(r)};
+    _todoKeys.removeWhere(candidates.contains);
+    _doneKeys.removeWhere(candidates.contains);
   }
 
   Future<void> _fetchData({bool silent = false}) async {
@@ -235,6 +259,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   String _resolveYmdFromCsvDate(String rawDate, String flt) {
     final cleaned = rawDate.replaceAll('"', '').trim();
     if (cleaned.isEmpty) return '';
+    final normFlt = flt.isNotEmpty ? _normalizeFlt(flt) : '';
 
     final digitsOnly = cleaned.replaceAll(RegExp(r'[^0-9]'), '');
     if (digitsOnly.length == 8) return digitsOnly;
@@ -251,14 +276,17 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     if (mdMatch != null) {
       final m = int.tryParse(mdMatch.group(1)!) ?? 0;
       final d = int.tryParse(mdMatch.group(2)!) ?? 0;
+      if (m < 1 || m > 12 || d < 1 || d > 31) return '';
       final mm = m.toString().padLeft(2, '0');
       final dd = d.toString().padLeft(2, '0');
 
-      for (final r in _allRecords) {
-        final rYmd = (r['일자코드'] ?? '').toString();
-        final rFlt = (r['편명'] ?? '').toString().trim().toUpperCase();
-        if (rYmd.length == 8 && rYmd.endsWith('$mm$dd') && rFlt == flt) {
-          return rYmd;
+      if (flt.isNotEmpty) {
+        for (final r in _allRecords) {
+          final rYmd = (r['일자코드'] ?? '').toString();
+          final rFlt = (r['편명'] ?? '').toString().trim().toUpperCase();
+          if (rYmd.length == 8 && rYmd.endsWith('$mm$dd') && (rFlt == flt || _normalizeFlt(rFlt) == normFlt)) {
+            return rYmd;
+          }
         }
       }
 
@@ -271,11 +299,13 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
 
     if (digitsOnly.length == 1 || digitsOnly.length == 2) {
       final dd = digitsOnly.padLeft(2, '0');
-      for (final r in _allRecords) {
-        final rYmd = (r['일자코드'] ?? '').toString();
-        final rFlt = (r['편명'] ?? '').toString().trim().toUpperCase();
-        if (rYmd.length == 8 && rYmd.endsWith(dd) && rFlt == flt) {
-          return rYmd;
+      if (flt.isNotEmpty) {
+        for (final r in _allRecords) {
+          final rYmd = (r['일자코드'] ?? '').toString();
+          final rFlt = (r['편명'] ?? '').toString().trim().toUpperCase();
+          if (rYmd.length == 8 && rYmd.endsWith(dd) && (rFlt == flt || _normalizeFlt(rFlt) == normFlt)) {
+            return rYmd;
+          }
         }
       }
       return dd;
@@ -292,21 +322,33 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     final lines = const LineSplitter().convert(rawText).where((l) => l.trim().isNotEmpty).toList();
     if (lines.isEmpty) return;
 
+    final fltRegex = RegExp(r'^(?:[A-Z]{2}|[A-Z]\d|\d[A-Z])\d{1,4}[A-Z]?$');
     final firstCols = lines.first.split(',').map((e) => e.replaceAll('"', '').trim()).toList();
     int dateIdx = firstCols.indexWhere((h) => ['날짜', '일자코드', '일자', 'DATE'].contains(h.toUpperCase()));
     int fltIdx = firstCols.indexWhere((h) => ['편명', 'FLIGHT', 'FLT'].contains(h.toUpperCase()));
     int ymdCodeIdx = firstCols.indexOf('일자코드');
 
     final bool hasHeader = dateIdx >= 0 && fltIdx >= 0;
+    bool skipFirstRow = hasHeader;
+
     if (!hasHeader) {
-      if (firstCols.length < 2) return;
-      dateIdx = 0;
-      fltIdx = 1;
+      // 한국어 엑셀(CP949) 저장으로 헤더 글자가 깨졌거나 헤더가 없는 CSV 자동 판별
+      final sampleLine = lines.length > 1 ? lines[1] : lines.first;
+      final sampleCols = sampleLine.split(',').map((e) => e.replaceAll('"', '').trim()).toList();
+      for (int c = 0; c < sampleCols.length; c++) {
+        final v = sampleCols[c].toUpperCase();
+        if (fltIdx < 0 && fltRegex.hasMatch(v)) fltIdx = c;
+        if (dateIdx < 0 && _resolveYmdFromCsvDate(sampleCols[c], '').isNotEmpty) dateIdx = c;
+      }
+      if (dateIdx < 0 || fltIdx < 0) return;
+
+      final firstHasFlt = firstCols.length > fltIdx && fltRegex.hasMatch(firstCols[fltIdx].toUpperCase());
+      skipFirstRow = !firstHasFlt;
     }
 
     int added = 0;
     setState(() {
-      final dataLines = hasHeader ? lines.skip(1) : lines;
+      final dataLines = skipFirstRow ? lines.skip(1) : lines;
       for (final line in dataLines) {
         final cols = line.split(',').map((e) => e.replaceAll('"', '').trim()).toList();
         if (cols.length <= dateIdx || cols.length <= fltIdx) continue;
@@ -320,13 +362,14 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         final ymd = _resolveYmdFromCsvDate(rawDate, flt);
         if (ymd.isEmpty) continue;
 
+        final normFlt = _normalizeFlt(flt);
         final fullKey = '$ymd:$flt';
+        final normFullKey = '$ymd:$normFlt';
         final ddKey = ymd.length == 8 ? '${ymd.substring(6, 8)}:$flt' : fullKey;
+        final normDdKey = ymd.length == 8 ? '${ymd.substring(6, 8)}:$normFlt' : normFullKey;
 
-        final alreadyExists = _todoKeys.contains(fullKey) ||
-            _doneKeys.contains(fullKey) ||
-            _todoKeys.contains(ddKey) ||
-            _doneKeys.contains(ddKey);
+        final candidates = {fullKey, normFullKey, ddKey, normDdKey};
+        final alreadyExists = candidates.any((c) => _todoKeys.contains(c) || _doneKeys.contains(c));
 
         if (!alreadyExists) {
           _todoKeys.add(fullKey);
@@ -653,6 +696,13 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     final inMyJob = _isInMyJob(r);
     final eta = (r['ATD/A'] ?? '').toString().isNotEmpty ? '-' : _fmtHHMM(r['ETD/A']);
     final zone = _getStandZone(r);
+    final regRaw = (r['등록기호'] ?? '').toString().trim();
+    final reg = regRaw.isEmpty ? '-' : regRaw;
+    final stand = (r['주기장'] ?? '').toString().trim();
+    final standTxt = '주기장${stand.isEmpty ? '-' : stand}';
+    final schedLbl = isIn ? 'STA' : 'STD';
+    final estLbl = isIn ? 'ETA' : 'ETD';
+    final actLbl = isIn ? 'ATA' : 'ATD';
 
     return Card(
       color: bgColor,
@@ -665,7 +715,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         borderRadius: BorderRadius.circular(10),
         onTap: () => _showFlightDetailSheet(r),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+          padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
           child: Row(
             children: [
               Expanded(
@@ -674,25 +724,72 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                   children: [
                     Row(
                       children: [
-                        Text('${r['편명']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                        const SizedBox(width: 6),
-                        Text(isIn ? 'IN/B' : 'OUT/B', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: isIn ? Colors.blue.shade800 : Colors.orange.shade900)),
-                        const SizedBox(width: 6),
-                        Text('$zone  주기장${r['주기장'] ?? '-'}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        if (r['_changed'] == true) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                            decoration: BoxDecoration(color: Colors.deepOrange, borderRadius: BorderRadius.circular(4)),
-                            child: const Text('변경', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('${r['편명']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    isIn ? 'IN/B' : 'OUT/B',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: isIn ? Colors.blue.shade800 : Colors.orange.shade900),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(zone, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                  if (r['_changed'] == true) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                      decoration: BoxDecoration(color: Colors.deepOrange, borderRadius: BorderRadius.circular(4)),
+                                      child: const Text('변경', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
                           ),
-                        ],
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          standTxt,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 3),
-                    Text('${r['일자']}  ${r['출발지']}-${r['도착지']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87)),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${r['일자']}  ${r['출발지']}-${r['도착지']}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          reg,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 2),
-                    Text('STD ${_fmtHHMM(r['STD/A'])} · ETD $eta · ATD ${_fmtHHMM(r['ATD/A'])}  (${r['현황'] ?? '-'})', style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                    Text(
+                      '$schedLbl ${_fmtHHMM(r['STD/A'])} · $estLbl $eta · $actLbl ${_fmtHHMM(r['ATD/A'])}  (${r['현황'] ?? '-'})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: Colors.black54),
+                    ),
                   ],
                 ),
               ),
@@ -730,6 +827,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     final zone = _getStandZone(r);
     final standRaw = (r['주기장'] ?? '').toString().trim();
     final hasStand = standRaw.isNotEmpty && standRaw != '-';
+    final timeTitle = isIn ? 'STA / ETA / ATA' : 'STD / ETD / ATD';
 
     showModalBottomSheet(
       context: context,
@@ -745,8 +843,13 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
             children: [
               Row(
                 children: [
-                  Text('${r['편명']} (${r['항공사명'] ?? r['항공사코드']})', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF00205B))),
-                  const Spacer(),
+                  Expanded(
+                    child: Text(
+                      '${r['편명']} (${r['항공사명'] ?? r['항공사코드']})',
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                   IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
                 ],
               ),
@@ -795,7 +898,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               ),
               _detailRow('노선', '${r['출발지']} → ${r['도착지']}'),
               _detailRow('등록기호 / 기종', '${r['등록기호'] ?? '-'} / ${r['기종'] ?? '-'}'),
-              _detailRow('STD / ETD / ATD', '${_fmtHHMM(r['STD/A'])}  /  $eta  /  ${_fmtHHMM(r['ATD/A'])}'),
+              _detailRow(timeTitle, '${_fmtHHMM(r['STD/A'])}  /  $eta  /  ${_fmtHHMM(r['ATD/A'])}'),
               _detailRow('운항 현황', '${r['현황'] ?? '-'}'),
               const SizedBox(height: 14),
               SizedBox(
@@ -840,22 +943,73 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     );
   }
 
+  Future<void> _confirmDeleteJobItem(String k, String label, bool isTodo) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('MY JOB 항목 삭제'),
+        content: Text('$label 편명을 목록에서 삭제할까요?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('취소')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('삭제', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      setState(() {
+        if (isTodo) {
+          _todoKeys.remove(k);
+        } else {
+          _doneKeys.remove(k);
+        }
+      });
+      await _savePrefs();
+    }
+  }
+
+  Map<String, Map<String, Map<String, dynamic>>> _buildKeyIndexes() {
+    final byFullKey = <String, Map<String, dynamic>>{};
+    final byLegacyKey = <String, Map<String, dynamic>>{};
+    final byNormFullKey = <String, Map<String, dynamic>>{};
+    final byNormLegacyKey = <String, Map<String, dynamic>>{};
+    for (final r in _allRecords) {
+      byFullKey.putIfAbsent(_rowKey(r), () => r);
+      byLegacyKey.putIfAbsent(_legacyRowKey(r), () => r);
+      byNormFullKey.putIfAbsent(_normRowKey(r), () => r);
+      byNormLegacyKey.putIfAbsent(_normLegacyRowKey(r), () => r);
+    }
+    return {
+      'full': byFullKey,
+      'legacy': byLegacyKey,
+      'normFull': byNormFullKey,
+      'normLegacy': byNormLegacyKey,
+    };
+  }
+
   Map<String, dynamic>? _findRecordForKey(
     String k,
-    Map<String, Map<String, dynamic>> byFullKey,
-    Map<String, Map<String, dynamic>> byLegacyKey,
+    Map<String, Map<String, Map<String, dynamic>>> idx,
   ) {
-    return byFullKey[k] ?? byLegacyKey[k];
+    final exact = idx['full']![k] ?? idx['legacy']![k];
+    if (exact != null) return exact;
+    final parts = k.split(':');
+    if (parts.length == 2) {
+      final normK = '${parts[0]}:${_normalizeFlt(parts[1])}';
+      return idx['normFull']![normK] ?? idx['normLegacy']![normK];
+    }
+    return null;
   }
 
   int _compareKeysByDateTime(
     String a,
     String b,
-    Map<String, Map<String, dynamic>> byFullKey,
-    Map<String, Map<String, dynamic>> byLegacyKey,
+    Map<String, Map<String, Map<String, dynamic>>> idx,
   ) {
-    final ra = _findRecordForKey(a, byFullKey, byLegacyKey);
-    final rb = _findRecordForKey(b, byFullKey, byLegacyKey);
+    final ra = _findRecordForKey(a, idx);
+    final rb = _findRecordForKey(b, idx);
 
     final ymdA = ra != null
         ? (ra['일자코드'] ?? '').toString()
@@ -876,17 +1030,12 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   }
 
   Widget _buildMyJobTab() {
-    final byFullKey = <String, Map<String, dynamic>>{};
-    final byLegacyKey = <String, Map<String, dynamic>>{};
-    for (final r in _allRecords) {
-      byFullKey.putIfAbsent(_rowKey(r), () => r);
-      byLegacyKey.putIfAbsent(_legacyRowKey(r), () => r);
-    }
+    final idx = _buildKeyIndexes();
 
     final jobZoneCounts = <String, int>{'T1': 0, '탑승동': 0, 'T2': 0, '원격': 0, '화물': 0};
     final allJobKeys = [..._todoKeys, ..._doneKeys];
     for (final k in allJobKeys) {
-      final r = _findRecordForKey(k, byFullKey, byLegacyKey);
+      final r = _findRecordForKey(k, idx);
       if (r != null) {
         final z = _getStandZone(r);
         if (jobZoneCounts.containsKey(z)) {
@@ -897,14 +1046,14 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
 
     bool matchTerm(String k) {
       if (_jobTermFilter == '전체') return true;
-      final r = _findRecordForKey(k, byFullKey, byLegacyKey);
+      final r = _findRecordForKey(k, idx);
       return r == null || _getStandZone(r) == _jobTermFilter;
     }
 
     final todos = _todoKeys.where(matchTerm).toList()
-      ..sort((a, b) => _compareKeysByDateTime(a, b, byFullKey, byLegacyKey));
+      ..sort((a, b) => _compareKeysByDateTime(a, b, idx));
     final dones = _doneKeys.where(matchTerm).toList()
-      ..sort((a, b) => _compareKeysByDateTime(a, b, byFullKey, byLegacyKey));
+      ..sort((a, b) => _compareKeysByDateTime(a, b, idx));
 
     return Column(
       children: [
@@ -936,9 +1085,9 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         Expanded(
           child: Row(
             children: [
-              Expanded(flex: 2, child: _kanbanColumn('해야 할 일 (${todos.length})', Colors.blue.shade100, todos, byFullKey, byLegacyKey, true)),
+              Expanded(flex: 2, child: _kanbanColumn('해야 할 일 (${todos.length})', Colors.blue.shade100, todos, idx, true)),
               const VerticalDivider(width: 1),
-              Expanded(flex: 1, child: _kanbanColumn('완료한 일 (${dones.length})', Colors.green.shade100, dones, byFullKey, byLegacyKey, false)),
+              Expanded(flex: 1, child: _kanbanColumn('완료한 일 (${dones.length})', Colors.green.shade100, dones, idx, false)),
             ],
           ),
         ),
@@ -950,8 +1099,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     String title,
     Color headerBg,
     List<String> keys,
-    Map<String, Map<String, dynamic>> byFullKey,
-    Map<String, Map<String, dynamic>> byLegacyKey,
+    Map<String, Map<String, Map<String, dynamic>>> idx,
     bool isTodo,
   ) {
     return Column(
@@ -967,14 +1115,23 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
             itemCount: keys.length,
             itemBuilder: (_, i) {
               final k = keys[i];
-              final r = _findRecordForKey(k, byFullKey, byLegacyKey);
+              final r = _findRecordForKey(k, idx);
               final flt = r != null ? '${r['편명']}' : k.split(':').last;
               final dayMon = r != null ? _fmtDayMon(r) : _fmtDayMonFromKey(k);
+              final dd = _extractDd(r, k);
               final zone = r != null ? _getStandZone(r) : '-';
               final stand = r != null ? '${r['주기장'] ?? '-'}' : '-';
+              final regRaw = r != null ? (r['등록기호'] ?? '').toString().trim() : '';
+              final reg = regRaw.isEmpty ? '-' : regRaw;
               final std = r != null ? _fmtHHMM(r['STD/A']) : '-';
-              final etd = r != null ? ((r['ATD/A'] ?? '').toString().isNotEmpty ? '-' : _fmtHHMM(r['ETD/A'])) : '-';
+              final atdRaw = r != null ? (r['ATD/A'] ?? '').toString().trim() : '';
+              final hasActual = atdRaw.isNotEmpty;
+              final eta = r != null ? (hasActual ? '-' : _fmtHHMM(r['ETD/A'])) : '-';
+              final atd = r != null ? _fmtHHMM(atdRaw) : '-';
               final isIn = r?['구분'] == 'INBOUND';
+              final schedLbl = isIn ? 'STA' : 'STD';
+              final estLbl = isIn ? 'ETA' : 'ETD';
+              final actLbl = isIn ? 'ATA' : 'ATD';
 
               return Dismissible(
                 key: ValueKey('${isTodo ? 'todo' : 'done'}_$k'),
@@ -1006,7 +1163,10 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                   margin: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(8),
-                    onTap: r != null ? () => _showFlightDetailSheet(r) : null,
+                    onTap: r != null
+                        ? () => _showFlightDetailSheet(r)
+                        : () => _confirmDeleteJobItem(k, flt, isTodo),
+                    onLongPress: () => _confirmDeleteJobItem(k, flt, isTodo),
                     child: SizedBox(
                       width: double.infinity,
                       child: Padding(
@@ -1037,40 +1197,89 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 3),
-                                  Text(
-                                    '$zone · 주기장 $stand',
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '$zone · 주기장 $stand',
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        reg,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                                      ),
+                                    ],
                                   ),
                                   const SizedBox(height: 2),
-                                  Text(
-                                    'STD $std · ETD $etd',
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: hasActual
+                                          ? Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  '$schedLbl $std',
+                                                  maxLines: 1,
+                                                  softWrap: false,
+                                                  style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                                ),
+                                                const SizedBox(width: 14),
+                                                Text(
+                                                  '$actLbl $atd',
+                                                  maxLines: 1,
+                                                  softWrap: false,
+                                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0D9488)),
+                                                ),
+                                              ],
+                                            )
+                                          : Text(
+                                              '$schedLbl $std · $estLbl $eta',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                            ),
+                                    ),
                                   ),
                                 ],
                               )
                             : Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    flt,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        '$flt / $dd',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                      ),
+                                    ),
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    dayMon,
+                                    hasActual ? '$actLbl $atd' : '$estLbl $eta',
                                     maxLines: 1,
                                     softWrap: false,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 11, color: Colors.black54),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: hasActual ? FontWeight.bold : FontWeight.w600,
+                                      color: hasActual ? const Color(0xFF0D9488) : Colors.black54,
+                                    ),
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
@@ -1141,19 +1350,14 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
           title: const Text('MY JOB 작업 현황 카톡 공유용 복사'),
           subtitle: const Text('완료한 일과 남은 일 목록을 텍스트로 복사'),
           onTap: () {
-            final byFullKey = <String, Map<String, dynamic>>{};
-            final byLegacyKey = <String, Map<String, dynamic>>{};
-            for (final r in _allRecords) {
-              byFullKey.putIfAbsent(_rowKey(r), () => r);
-              byLegacyKey.putIfAbsent(_legacyRowKey(r), () => r);
-            }
+            final idx = _buildKeyIndexes();
             String fmtJob(String k) {
-              final r = _findRecordForKey(k, byFullKey, byLegacyKey);
+              final r = _findRecordForKey(k, idx);
               if (r == null) return k;
               return '${r['편명']}(${_fmtDayMon(r)} ${_fmtHHMM(r['STD/A'])} ${_getStandZone(r)} ${r['주기장'] ?? '-'})';
             }
-            final sortedDone = [..._doneKeys]..sort((a, b) => _compareKeysByDateTime(a, b, byFullKey, byLegacyKey));
-            final sortedTodo = [..._todoKeys]..sort((a, b) => _compareKeysByDateTime(a, b, byFullKey, byLegacyKey));
+            final sortedDone = [..._doneKeys]..sort((a, b) => _compareKeysByDateTime(a, b, idx));
+            final sortedTodo = [..._todoKeys]..sort((a, b) => _compareKeysByDateTime(a, b, idx));
             final summary = '[AirPulse MY JOB 현황]\n'
                 '✅ 완료 (${sortedDone.length}편): ${sortedDone.map(fmtJob).join(', ')}\n'
                 '⏳ 남은 일 (${sortedTodo.length}편): ${sortedTodo.map(fmtJob).join(', ')}';
@@ -1179,6 +1383,31 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
             });
             _savePrefs();
           },
+        ),
+        const Divider(),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFFCBD5E1)),
+          ),
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '데이터 출처 및 안내',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+              ),
+              SizedBox(height: 4),
+              Text(
+                '• 데이터 출처: 공공데이터포털(www.data.go.kr) · 인천국제공항공사 운항정보\n'
+                '• 본 앱은 인천국제공항공사 및 정부 기관을 대표하거나 제휴한 공식 앱이 아니며, 현장 업무 참고용 정보를 제공합니다.',
+                style: TextStyle(fontSize: 11, color: Color(0xFF475569), height: 1.4),
+              ),
+            ],
+          ),
         ),
       ],
     );
