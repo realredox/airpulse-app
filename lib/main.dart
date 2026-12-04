@@ -76,9 +76,10 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   late DateTime _toDate;
   late int _toHour;
 
-  // MY JOB & 타임라인 & 설정 상태
+  // MY JOB & 타임라인 & 주기장 & 설정 상태
   String _jobTermFilter = '전체';
   String _timelineStageFilter = '전체'; // 전체, 지금작업, 대기, 마감
+  String _selectedApronStand = '';
   List<String> _todoKeys = [];
   List<String> _doneKeys = [];
   String _fixedAirlines = '';
@@ -547,21 +548,39 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
           ? const Center(child: CircularProgressIndicator())
           : IndexedStack(
               index: _tabIndex,
-              children: [_buildAllFlightsTab(), _buildMyJobTab(), _buildTimelineTab(), _buildSettingsTab()],
+              children: [
+                _buildAllFlightsTab(),
+                _buildMyJobTab(),
+                _buildTimelineTab(),
+                _buildApronTab(),
+                _buildSettingsTab(),
+              ],
             ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        onDestinationSelected: (i) => setState(() => _tabIndex = i),
-        destinations: [
-          const NavigationDestination(icon: Icon(Icons.flight_takeoff), label: '전체 운항'),
-          NavigationDestination(
-            icon: Badge(label: Text('${_todoKeys.length}'), child: const Icon(Icons.assignment_turned_in)),
-            label: 'MY JOB',
-          ),
-          const NavigationDestination(icon: Icon(Icons.timeline), label: '타임라인'),
-          const NavigationDestination(icon: Icon(Icons.settings), label: '설정'),
-        ],
+      bottomNavigationBar: NavigationBarTheme(
+        data: NavigationBarThemeData(
+          labelTextStyle: WidgetStateProperty.resolveWith((states) {
+            final selected = states.contains(WidgetState.selected);
+            return TextStyle(
+              fontSize: 11,
+              fontWeight: selected ? FontWeight.bold : FontWeight.w600,
+            );
+          }),
+        ),
+        child: NavigationBar(
+          selectedIndex: _tabIndex,
+          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+          onDestinationSelected: (i) => setState(() => _tabIndex = i),
+          destinations: [
+            const NavigationDestination(icon: Icon(Icons.flight_takeoff), label: '전체 운항'),
+            NavigationDestination(
+              icon: Badge(label: Text('${_todoKeys.length}'), child: const Icon(Icons.assignment_turned_in)),
+              label: 'MY JOB',
+            ),
+            const NavigationDestination(icon: Icon(Icons.timeline), label: '타임라인'),
+            const NavigationDestination(icon: Icon(Icons.grid_view_rounded), label: '주기장'),
+            const NavigationDestination(icon: Icon(Icons.settings), label: '설정'),
+          ],
+        ),
       ),
     );
   }
@@ -663,6 +682,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     ];
   }
 
+  // ===== TAB 0: 전체 운항 =====
   Widget _buildAllFlightsTab() {
     final kw = _searchKw.trim().toUpperCase();
     final fixedList = _fixedAirlines.split(',').map((e) => e.trim().toUpperCase()).where((e) => e.isNotEmpty).toList();
@@ -1511,19 +1531,19 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     );
   }
 
-  // ===== TAB 2: 타임라인 (터미널 상세 미니맵 + 시간순 동선) =====
+  // ===== TAB 2: 타임라인 =====
   Color _stageColor(_TaskStage s) {
     switch (s) {
       case _TaskStage.ready:
-        return const Color(0xFF16A34A); // 도착(작업시작)
+        return const Color(0xFF16A34A);
       case _TaskStage.active:
-        return const Color(0xFFEA580C); // 탑승준비(지금작업)
+        return const Color(0xFFEA580C);
       case _TaskStage.waiting:
-        return const Color(0xFF00205B); // 대기
+        return const Color(0xFF00205B);
       case _TaskStage.closed:
-        return const Color(0xFF64748B); // 출발(마감)
+        return const Color(0xFF64748B);
       case _TaskStage.cancelled:
-        return const Color(0xFFDC2626); // 결항
+        return const Color(0xFFDC2626);
     }
   }
 
@@ -1544,17 +1564,14 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
 
   double _standXRatio(String zone, int n) {
     if (zone == 'T1') {
-      // 동편(1: 오른쪽 0.88) ↔ 중앙(25: 0.50) ↔ 서편(50: 왼쪽 0.12)
       final clamped = n.clamp(1, 50);
       return 0.88 - ((clamped - 1) / 49.0) * 0.76;
     }
     if (zone == '탑승동') {
-      // 동편(101: 오른쪽 0.90) ↔ 서편(132: 왼쪽 0.10)
       final clamped = n.clamp(101, 132);
       return 0.90 - ((clamped - 101) / 31.0) * 0.80;
     }
     if (zone == 'T2') {
-      // 서편(208: 왼쪽 0.10) ↔ 중앙(250: 0.50) ↔ 동편(291: 오른쪽 0.90)
       final clamped = n.clamp(208, 291);
       return 0.10 + ((clamped - 208) / 83.0) * 0.80;
     }
@@ -1595,7 +1612,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       } else if (mapZone == 'T2') {
         yr = (n <= 228 || n >= 272) ? 0.56 : 0.44;
       }
-      // 가까운 핀 겹침 방지용 미세 상하 오프셋
       for (final prev in pins) {
         if ((prev.xRatio - xr).abs() < 0.06 && (prev.yRatio - yr).abs() < 0.14) {
           yr = prev.yRatio < 0.52 ? 0.68 : 0.32;
@@ -1696,7 +1712,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       return true;
     }).toList();
 
-    // 미니맵 구역 결정: 필터가 특정 구역이면 그 구역, 전체면 남은 작업 중 최다 구역(또는 1번 편명 구역)
     String mapZone = _jobTermFilter;
     if (mapZone == '전체') {
       String bestZone = 'T1';
@@ -1778,7 +1793,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                     final k = displayKeys[i];
                     final r = _findRecordForKey(k, idx);
                     final flt = r != null ? '${r['편명']}' : k.split(':').last;
-                    final eff = r != null ? _getEffectiveDateTime(r) : _EffectiveDT('', '-', '', '');
+                    final eff = r != null ? _getEffectiveDateTime(r) : const _EffectiveDT('', '-', '', '');
                     final dayMon = r != null ? _fmtDayMon(r) : _fmtDayMonFromKey(k);
                     final isIn = r?['구분'] == 'INBOUND';
                     final stand = r != null ? '${r['주기장'] ?? '-'}' : '-';
@@ -1789,7 +1804,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                     final regRaw = r != null ? (r['등록기호'] ?? '').toString().trim() : '';
                     final route = r != null ? '${r['출발지']}-${r['도착지']}' : '-';
 
-                    // 다음 편명과의 이동 안내 계산
                     String? transitionText;
                     Color transitionColor = const Color(0xFF475569);
                     if (i < displayKeys.length - 1) {
@@ -2045,7 +2059,370 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     );
   }
 
-  // ===== TAB 3: 설정 =====
+  // ===== TAB 3: 주기장 (구역별 주기장 나열 + 선택 시 -6h ~ +6h 현황) =====
+  int _compareStandNames(String a, String b) {
+    final na = int.tryParse(a.replaceAll(RegExp(r'[^0-9]'), '')) ?? 99999;
+    final nb = int.tryParse(b.replaceAll(RegExp(r'[^0-9]'), '')) ?? 99999;
+    if (na != nb) return na.compareTo(nb);
+    return a.compareTo(b);
+  }
+
+  Widget _buildApronTab() {
+    final now = DateTime.now();
+    final fromDt = now.subtract(const Duration(hours: 6));
+    final toDt = now.add(const Duration(hours: 6));
+    final minKey = '${fromDt.year}${fromDt.month.toString().padLeft(2, '0')}${fromDt.day.toString().padLeft(2, '0')} ${fromDt.hour.toString().padLeft(2, '0')}';
+    final maxKey = '${toDt.year}${toDt.month.toString().padLeft(2, '0')}${toDt.day.toString().padLeft(2, '0')} ${toDt.hour.toString().padLeft(2, '0')}';
+
+    const zoneOrder = ['T1', '탑승동', 'T2', '원격', '화물'];
+    final standsByZone = <String, Set<String>>{
+      for (final z in zoneOrder) z: <String>{},
+    };
+    final count6hByStand = <String, int>{};
+    final selectedFlights = <Map<String, dynamic>>[];
+    String selectedZone = '';
+
+    for (final r in _allRecords) {
+      if (!_includeCs && r['_is_cs'] == true) continue;
+      final st = (r['주기장'] ?? '').toString().trim().toUpperCase();
+      if (st.isEmpty || st == '-') continue;
+      final zone = _getStandZone(r);
+      if (standsByZone.containsKey(zone)) {
+        standsByZone[zone]!.add(st);
+      }
+
+      final eff = _getEffectiveDateTime(r);
+      final in6h = eff.dh.isNotEmpty && eff.dh.compareTo(minKey) >= 0 && eff.dh.compareTo(maxKey) <= 0;
+      if (in6h) {
+        count6hByStand[st] = (count6hByStand[st] ?? 0) + 1;
+        if (_selectedApronStand.isNotEmpty && st == _selectedApronStand.toUpperCase()) {
+          selectedFlights.add(r);
+          if (selectedZone.isEmpty) selectedZone = zone;
+        }
+      } else if (_selectedApronStand.isNotEmpty && st == _selectedApronStand.toUpperCase() && selectedZone.isEmpty) {
+        selectedZone = zone;
+      }
+    }
+
+    selectedFlights.sort((a, b) => _getEffectiveDateTime(a).sortKey.compareTo(_getEffectiveDateTime(b).sortKey));
+
+    final idx = _buildKeyIndexes();
+    final myJobStands = <String>{};
+    for (final k in _todoKeys) {
+      final r = _findRecordForKey(k, idx);
+      if (r != null) {
+        final st = (r['주기장'] ?? '').toString().trim().toUpperCase();
+        if (st.isNotEmpty && st != '-') myJobStands.add(st);
+      }
+    }
+
+    return Column(
+      children: [
+        if (_selectedApronStand.isEmpty)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEFF6FF),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF93C5FD)),
+            ),
+            child: const Text(
+              '📍 아래 구역에서 주기장을 터치하면 현재 시각 기준 -6시간 ~ +6시간 출·도착 현황이 여기에 표시됩니다.',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+            ),
+          )
+        else
+          Expanded(
+            flex: 5,
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFF00205B), width: 1.5),
+              ),
+              child: Column(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(12, 7, 6, 7),
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF00205B),
+                      borderRadius: BorderRadius.vertical(top: Radius.circular(8)),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '📍 ${selectedZone.isEmpty ? '' : '$selectedZone · '}주기장 $_selectedApronStand (-6h ~ +6h · ${selectedFlights.length}편)',
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => setState(() => _selectedApronStand = ''),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            child: Text('닫기 ✕', style: TextStyle(color: Color(0xFF93C5FD), fontWeight: FontWeight.bold, fontSize: 12)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: selectedFlights.isEmpty
+                        ? Center(
+                            child: Text(
+                              '주기장 $_selectedApronStand에 -6시간 ~ +6시간 운항편이 없습니다.',
+                              style: const TextStyle(color: Colors.black54, fontSize: 12),
+                            ),
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.all(6),
+                            itemCount: selectedFlights.length,
+                            itemBuilder: (_, i) {
+                              final r = selectedFlights[i];
+                              final isIn = r['구분'] == 'INBOUND';
+                              final eff = _getEffectiveDateTime(r);
+                              final statusStr = (r['현황'] ?? '').toString().trim();
+                              final isCancel = statusStr.contains('결항');
+                              final inMyJob = _isInMyJob(r);
+                              final key = _rowKey(r);
+                              final regRaw = (r['등록기호'] ?? '').toString().trim();
+                              final std = _fmtHHMM(r['STD/A']);
+                              final atdRaw = (r['ATD/A'] ?? '').toString().trim();
+                              final eta = atdRaw.isNotEmpty ? '-' : _fmtHHMM(r['ETD/A']);
+                              final actLbl = isIn ? 'ATA' : 'ATD';
+                              final estLbl = isIn ? 'ETA' : 'ETD';
+                              final schedLbl = isIn ? 'STA' : 'STD';
+
+                              return Card(
+                                color: isCancel
+                                    ? const Color(0xFFFEF2F2)
+                                    : (isIn ? const Color(0xFFF0F9FF) : const Color(0xFFFFFBEB)),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  side: inMyJob
+                                      ? const BorderSide(color: Colors.teal, width: 1.5)
+                                      : const BorderSide(color: Color(0xFFE2E8F0), width: 0.8),
+                                ),
+                                margin: const EdgeInsets.symmetric(vertical: 2.5),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () => _showFlightDetailSheet(r),
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                children: [
+                                                  Text(
+                                                    eff.hhmm,
+                                                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    isIn ? 'IN/B' : 'OUT/B',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: isIn ? Colors.blue.shade800 : Colors.orange.shade900,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Text('${r['편명']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
+                                                  if (statusStr.isNotEmpty) ...[
+                                                    const SizedBox(width: 6),
+                                                    _buildStatusBadge(statusStr),
+                                                  ],
+                                                  if (inMyJob) ...[
+                                                    const SizedBox(width: 5),
+                                                    Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                                      decoration: BoxDecoration(color: Colors.teal, borderRadius: BorderRadius.circular(4)),
+                                                      child: const Text('MY', style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.bold)),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                '${r['출발지']}-${r['도착지']}${regRaw.isNotEmpty ? ' · $regRaw' : ''}  |  '
+                                                '$schedLbl $std · ${atdRaw.isNotEmpty ? '$actLbl ${_fmtHHMM(atdRaw)}' : '$estLbl $eta'}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          icon: Icon(
+                                            inMyJob ? Icons.check_circle : Icons.add_circle_outline,
+                                            size: 20,
+                                            color: inMyJob ? Colors.teal : const Color(0xFF00205B),
+                                          ),
+                                          onPressed: () {
+                                            setState(() {
+                                              if (inMyJob) {
+                                                _removeFromMyJob(r);
+                                              } else {
+                                                _todoKeys.add(key);
+                                              }
+                                            });
+                                            _savePrefs();
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+        Expanded(
+          flex: _selectedApronStand.isEmpty ? 1 : 6,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 16),
+            children: zoneOrder.map((zone) {
+              final stands = standsByZone[zone]!.toList()..sort(_compareStandNames);
+              final activeTotal = stands.fold<int>(0, (sum, st) => sum + (count6hByStand[st] ?? 0));
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF00205B), width: 1.4),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF00205B),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            zone,
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '주기장 ${stands.length}개 · 6h 운항 $activeTotal편',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF475569)),
+                        ),
+                        const Spacer(),
+                        if (myJobStands.any(stands.contains))
+                          const Text('★ MY JOB 포함', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFFEA580C))),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (stands.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 6),
+                        child: Text('배정된 주기장이 없습니다.', style: TextStyle(fontSize: 12, color: Colors.black45)),
+                      )
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: stands.map((st) {
+                          final cnt = count6hByStand[st] ?? 0;
+                          final isSelected = _selectedApronStand.toUpperCase() == st;
+                          final isMyJob = myJobStands.contains(st);
+
+                          Color bg;
+                          Color fg;
+                          Color borderCol;
+                          if (isSelected) {
+                            bg = const Color(0xFF00205B);
+                            fg = Colors.white;
+                            borderCol = const Color(0xFF00205B);
+                          } else if (cnt > 0) {
+                            bg = const Color(0xFFEFF6FF);
+                            fg = const Color(0xFF00205B);
+                            borderCol = isMyJob ? const Color(0xFFEA580C) : const Color(0xFF93C5FD);
+                          } else {
+                            bg = const Color(0xFFF8FAFC);
+                            fg = const Color(0xFF94A3B8);
+                            borderCol = isMyJob ? const Color(0xFFEA580C) : const Color(0xFFE2E8F0);
+                          }
+
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => setState(() {
+                              _selectedApronStand = isSelected ? '' : st;
+                            }),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: bg,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: borderCol, width: (isMyJob && !isSelected) ? 1.5 : 1.0),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (isMyJob) ...[
+                                    Text(
+                                      '★',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: isSelected ? Colors.amberAccent : const Color(0xFFEA580C),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                  ],
+                                  Text(
+                                    st,
+                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: fg),
+                                  ),
+                                  if (cnt > 0) ...[
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      '($cnt)',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: isSelected ? const Color(0xFFBFDBFE) : const Color(0xFF2563EB),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ===== TAB 4: 설정 =====
   Widget _buildSettingsTab() {
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -2169,14 +2546,12 @@ class _TerminalMiniMapPainter extends CustomPainter {
     final w = size.width;
     final h = size.height;
 
-    // 배경 Apron 판
     final bgPaint = Paint()..color = const Color(0xFFF1F5F9);
     canvas.drawRRect(
       RRect.fromRectAndRadius(Rect.fromLTWH(0, 0, w, h), const Radius.circular(8)),
       bgPaint,
     );
 
-    // 터미널/주기장 실루엣
     final bldPaint = Paint()..color = const Color(0xFFCBD5E1);
     final linePaint = Paint()
       ..color = const Color(0xFF94A3B8)
@@ -2242,7 +2617,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       return;
     }
 
-    // 이동 경로 연결선 (1 -> 2 -> 3 ...)
     final routePaint = Paint()
       ..color = const Color(0xFF2563EB)
       ..strokeWidth = 2.0
@@ -2254,7 +2628,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       canvas.drawLine(p1, p2, routePaint);
     }
 
-    // 주기장 핀 & 순번 원
     for (final p in pins) {
       final cx = w * p.xRatio;
       final cy = h * p.yRatio;
