@@ -318,25 +318,58 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     return (dates.first, dates.last);
   }
 
-  String _rowKey(Map<String, dynamic> r) {
-    final ymd = (r['일자코드'] ?? '').toString().trim();
-    final flt = (r['편명'] ?? '').toString().trim().toUpperCase();
-    if (ymd.length == 8) return '$ymd:$flt';
-    final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
-    return '$dd:$flt';
+  // ===== INBOUND / OUTBOUND 구분 포함 고유 키 =====
+  String _rowGubun(Map<String, dynamic> r) {
+    final g = (r['구분'] ?? '').toString().trim().toUpperCase();
+    return (g == 'INBOUND' || g == 'OUTBOUND') ? g : 'INBOUND';
   }
 
-  String _legacyRowKey(Map<String, dynamic> r) {
+  String _rowKey(Map<String, dynamic> r) {
     final ymd = (r['일자코드'] ?? '').toString().trim();
+    final gubun = _rowGubun(r);
+    final flt = (r['편명'] ?? '').toString().trim().toUpperCase();
+    if (ymd.length == 8) return '$ymd:$gubun:$flt';
+    final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
+    return '$dd:$gubun:$flt';
+  }
+
+  String _ddRowKey(Map<String, dynamic> r) {
+    final ymd = (r['일자코드'] ?? '').toString().trim();
+    final gubun = _rowGubun(r);
     final flt = (r['편명'] ?? '').toString().trim().toUpperCase();
     final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
-    return '$dd:$flt';
+    return '$dd:$gubun:$flt';
   }
 
   String _normRowKey(Map<String, dynamic> r) {
     final ymd = (r['일자코드'] ?? '').toString().trim();
+    final gubun = _rowGubun(r);
     final flt = _normalizeFlt((r['편명'] ?? '').toString());
+    if (ymd.length == 8) return '$ymd:$gubun:$flt';
+    final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
+    return '$dd:$gubun:$flt';
+  }
+
+  String _normDdRowKey(Map<String, dynamic> r) {
+    final ymd = (r['일자코드'] ?? '').toString().trim();
+    final gubun = _rowGubun(r);
+    final flt = _normalizeFlt((r['편명'] ?? '').toString());
+    final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
+    return '$dd:$gubun:$flt';
+  }
+
+  // 기존 2파트 키(예전 버전 저장 데이터 및 구분 없는 CSV 폴백 호환용)
+  String _legacyRowKey(Map<String, dynamic> r) {
+    final ymd = (r['일자코드'] ?? '').toString().trim();
+    final flt = (r['편명'] ?? '').toString().trim().toUpperCase();
     if (ymd.length == 8) return '$ymd:$flt';
+    final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
+    return '$dd:$flt';
+  }
+
+  String _legacyDdKey(Map<String, dynamic> r) {
+    final ymd = (r['일자코드'] ?? '').toString().trim();
+    final flt = (r['편명'] ?? '').toString().trim().toUpperCase();
     final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
     return '$dd:$flt';
   }
@@ -344,17 +377,43 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   String _normLegacyRowKey(Map<String, dynamic> r) {
     final ymd = (r['일자코드'] ?? '').toString().trim();
     final flt = _normalizeFlt((r['편명'] ?? '').toString());
+    if (ymd.length == 8) return '$ymd:$flt';
+    final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
+    return '$dd:$flt';
+  }
+
+  String _normLegacyDdKey(Map<String, dynamic> r) {
+    final ymd = (r['일자코드'] ?? '').toString().trim();
+    final flt = _normalizeFlt((r['편명'] ?? '').toString());
     final dd = ymd.length >= 8 ? ymd.substring(6, 8) : '00';
     return '$dd:$flt';
   }
 
   bool _isInMyJob(Map<String, dynamic> r) {
-    final candidates = {_rowKey(r), _legacyRowKey(r), _normRowKey(r), _normLegacyRowKey(r)};
+    final candidates = {
+      _rowKey(r),
+      _ddRowKey(r),
+      _normRowKey(r),
+      _normDdRowKey(r),
+      _legacyRowKey(r),
+      _legacyDdKey(r),
+      _normLegacyRowKey(r),
+      _normLegacyDdKey(r),
+    };
     return candidates.any((c) => _todoKeys.contains(c) || _doneKeys.contains(c));
   }
 
   void _removeFromMyJob(Map<String, dynamic> r) {
-    final candidates = {_rowKey(r), _legacyRowKey(r), _normRowKey(r), _normLegacyRowKey(r)};
+    final candidates = {
+      _rowKey(r),
+      _ddRowKey(r),
+      _normRowKey(r),
+      _normDdRowKey(r),
+      _legacyRowKey(r),
+      _legacyDdKey(r),
+      _normLegacyRowKey(r),
+      _normLegacyDdKey(r),
+    };
     _todoKeys.removeWhere(candidates.contains);
     _doneKeys.removeWhere(candidates.contains);
   }
@@ -453,6 +512,18 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     return '';
   }
 
+  String _parseCsvGubun(String raw) {
+    final v = raw.replaceAll('"', '').trim().toUpperCase();
+    if (v.isEmpty) return '';
+    if (['IN', 'IN/B', 'INB', 'INBOUND', 'I', 'ARR', 'ARRIVAL', '도착'].contains(v)) {
+      return 'INBOUND';
+    }
+    if (['OUT', 'OUT/B', 'OUTB', 'OUTBOUND', 'O', 'DEP', 'DEPARTURE', '출발'].contains(v)) {
+      return 'OUTBOUND';
+    }
+    return '';
+  }
+
   Future<void> _importCsvFile() async {
     final res = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['csv']);
     if (res == null || res.files.single.path == null) return;
@@ -465,6 +536,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     final firstCols = lines.first.split(',').map((e) => e.replaceAll('"', '').trim()).toList();
     int dateIdx = firstCols.indexWhere((h) => ['날짜', '일자코드', '일자', 'DATE'].contains(h.toUpperCase()));
     int fltIdx = firstCols.indexWhere((h) => ['편명', 'FLIGHT', 'FLT'].contains(h.toUpperCase()));
+    int ioIdx = firstCols.indexWhere((h) => ['구분', '방향', 'IN/OUT', 'IO', 'BOUND', 'TYPE'].contains(h.toUpperCase()));
     int ymdCodeIdx = firstCols.indexOf('일자코드');
 
     final bool hasHeader = dateIdx >= 0 && fltIdx >= 0;
@@ -477,6 +549,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         final v = sampleCols[c].toUpperCase();
         if (fltIdx < 0 && fltRegex.hasMatch(v)) fltIdx = c;
         if (dateIdx < 0 && _resolveYmdFromCsvDate(sampleCols[c], '').isNotEmpty) dateIdx = c;
+        if (ioIdx < 0 && _parseCsvGubun(sampleCols[c]).isNotEmpty) ioIdx = c;
       }
       if (dateIdx < 0 || fltIdx < 0) return;
 
@@ -501,17 +574,57 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         if (ymd.isEmpty) continue;
 
         final normFlt = _normalizeFlt(flt);
-        final fullKey = '$ymd:$flt';
-        final normFullKey = '$ymd:$normFlt';
-        final ddKey = ymd.length == 8 ? '${ymd.substring(6, 8)}:$flt' : fullKey;
-        final normDdKey = ymd.length == 8 ? '${ymd.substring(6, 8)}:$normFlt' : normFullKey;
+        final explicitGubun = (ioIdx >= 0 && cols.length > ioIdx) ? _parseCsvGubun(cols[ioIdx]) : '';
 
-        final candidates = {fullKey, normFullKey, ddKey, normDdKey};
-        final alreadyExists = candidates.any((c) => _todoKeys.contains(c) || _doneKeys.contains(c));
+        // 등록할 (일자코드, 구분) 목록 결정
+        final targets = <(String, String)>[];
+        if (explicitGubun.isNotEmpty) {
+          targets.add((ymd, explicitGubun));
+        } else {
+          final seenGubuns = <String>{};
+          for (final r in _allRecords) {
+            final rYmd = (r['일자코드'] ?? '').toString().trim();
+            final rFlt = (r['편명'] ?? '').toString().trim().toUpperCase();
+            final dateMatch = ymd.length == 8 ? rYmd == ymd : (rYmd.length == 8 && rYmd.endsWith(ymd));
+            if (dateMatch && (rFlt == flt || _normalizeFlt(rFlt) == normFlt)) {
+              final g = _rowGubun(r);
+              if (seenGubuns.add(g)) {
+                targets.add((rYmd.length == 8 ? rYmd : ymd, g));
+              }
+            }
+          }
+          if (targets.isEmpty) {
+            // DB에 아직 없는 날짜의 편명이면 기존 2파트 키로 폴백 등록
+            targets.add((ymd, ''));
+          }
+        }
 
-        if (!alreadyExists) {
-          _todoKeys.add(fullKey);
-          added++;
+        for (final (tYmd, g) in targets) {
+          final dd = tYmd.length == 8 ? tYmd.substring(6, 8) : tYmd;
+          final fullKey = g.isNotEmpty ? '$tYmd:$g:$flt' : '$tYmd:$flt';
+          final candidates = g.isNotEmpty
+              ? {
+                  '$tYmd:$g:$flt',
+                  '$tYmd:$g:$normFlt',
+                  '$dd:$g:$flt',
+                  '$dd:$g:$normFlt',
+                  '$tYmd:$flt',
+                  '$tYmd:$normFlt',
+                  '$dd:$flt',
+                  '$dd:$normFlt',
+                }
+              : {
+                  '$tYmd:$flt',
+                  '$tYmd:$normFlt',
+                  '$dd:$flt',
+                  '$dd:$normFlt',
+                };
+
+          final alreadyExists = candidates.any((c) => _todoKeys.contains(c) || _doneKeys.contains(c));
+          if (!alreadyExists) {
+            _todoKeys.add(fullKey);
+            added++;
+          }
         }
       }
     });
@@ -947,12 +1060,22 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$schedLbl ${_fmtHHMM(r['STD/A'])} · $estLbl $eta · $actLbl ${_fmtHHMM(r['ATD/A'])}  (${statusStr.isEmpty ? '-' : statusStr})',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11, color: Colors.black54),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '$schedLbl ${_fmtHHMM(r['STD/A'])} · $estLbl $eta · $actLbl ${_fmtHHMM(r['ATD/A'])}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, color: Colors.black54),
+                          ),
+                        ),
+                        if (statusStr.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          _buildStatusBadge(statusStr),
+                        ],
+                      ],
                     ),
                   ],
                 ),
@@ -970,7 +1093,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                   _savePrefs();
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(inMyJob ? '${r['편명']} MY JOB에서 제거됨' : '${r['편명']} MY JOB에 추가됨'),
+                      content: Text(inMyJob ? '${r['편명']} (${isIn ? 'IN/B' : 'OUT/B'}) MY JOB에서 제거됨' : '${r['편명']} (${isIn ? 'IN/B' : 'OUT/B'}) MY JOB에 추가됨'),
                       duration: const Duration(seconds: 1),
                     ),
                   );
@@ -1133,23 +1256,38 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       await _savePrefs();
     }
   }
-
   Map<String, Map<String, Map<String, dynamic>>> _buildKeyIndexes() {
     final byFullKey = <String, Map<String, dynamic>>{};
-    final byLegacyKey = <String, Map<String, dynamic>>{};
+    final byDdFullKey = <String, Map<String, dynamic>>{};
     final byNormFullKey = <String, Map<String, dynamic>>{};
+    final byNormDdFullKey = <String, Map<String, dynamic>>{};
+
+    final byLegacyKey = <String, Map<String, dynamic>>{};
+    final byLegacyDdKey = <String, Map<String, dynamic>>{};
     final byNormLegacyKey = <String, Map<String, dynamic>>{};
+    final byNormLegacyDdKey = <String, Map<String, dynamic>>{};
+
     for (final r in _allRecords) {
       byFullKey.putIfAbsent(_rowKey(r), () => r);
-      byLegacyKey.putIfAbsent(_legacyRowKey(r), () => r);
+      byDdFullKey.putIfAbsent(_ddRowKey(r), () => r);
       byNormFullKey.putIfAbsent(_normRowKey(r), () => r);
+      byNormDdFullKey.putIfAbsent(_normDdRowKey(r), () => r);
+
+      byLegacyKey.putIfAbsent(_legacyRowKey(r), () => r);
+      byLegacyDdKey.putIfAbsent(_legacyDdKey(r), () => r);
       byNormLegacyKey.putIfAbsent(_normLegacyRowKey(r), () => r);
+      byNormLegacyDdKey.putIfAbsent(_normLegacyDdKey(r), () => r);
     }
+
     return {
       'full': byFullKey,
-      'legacy': byLegacyKey,
+      'ddFull': byDdFullKey,
       'normFull': byNormFullKey,
+      'normDdFull': byNormDdFullKey,
+      'legacy': byLegacyKey,
+      'legacyDd': byLegacyDdKey,
       'normLegacy': byNormLegacyKey,
+      'normLegacyDd': byNormLegacyDdKey,
     };
   }
 
@@ -1157,12 +1295,19 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     String k,
     Map<String, Map<String, Map<String, dynamic>>> idx,
   ) {
-    final exact = idx['full']![k] ?? idx['legacy']![k];
-    if (exact != null) return exact;
     final parts = k.split(':');
+    if (parts.length == 3) {
+      final exact = idx['full']![k] ?? idx['ddFull']![k];
+      if (exact != null) return exact;
+      final normK = '${parts[0]}:${parts[1]}:${_normalizeFlt(parts[2])}';
+      return idx['normFull']![normK] ?? idx['normDdFull']![normK];
+    }
+
+    final exact = idx['legacy']![k] ?? idx['legacyDd']![k];
+    if (exact != null) return exact;
     if (parts.length == 2) {
       final normK = '${parts[0]}:${_normalizeFlt(parts[1])}';
-      return idx['normFull']![normK] ?? idx['normLegacy']![normK];
+      return idx['normLegacy']![normK] ?? idx['normLegacyDd']![normK];
     }
     return null;
   }
@@ -1175,12 +1320,14 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     final ra = _findRecordForKey(a, idx);
     final rb = _findRecordForKey(b, idx);
 
+    final prefixA = a.split(':').first;
+    final prefixB = b.split(':').first;
     final keyA = ra != null
         ? _getEffectiveDateTime(ra).sortKey
-        : '${a.split(':').first.length == 8 ? a.split(':').first : '999999${a.split(':').first}'} 99:99';
+        : '${prefixA.length == 8 ? prefixA : '999999$prefixA'} 99:99';
     final keyB = rb != null
         ? _getEffectiveDateTime(rb).sortKey
-        : '${b.split(':').first.length == 8 ? b.split(':').first : '999999${b.split(':').first}'} 99:99';
+        : '${prefixB.length == 8 ? prefixB : '999999$prefixB'} 99:99';
 
     final cmp = keyA.compareTo(keyB);
     return cmp != 0 ? cmp : a.compareTo(b);
@@ -1190,24 +1337,38 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     if (status.isEmpty || status == '-') return const SizedBox.shrink();
     Color bg = const Color(0xFFE0F2FE);
     Color fg = const Color(0xFF0369A1);
-    if (status.contains('지연') || status.contains('결항')) {
+    Color border = const Color(0xFFBAE6FD);
+
+    if (status.contains('결항')) {
+      bg = const Color(0xFFDC2626);
+      fg = Colors.white;
+      border = const Color(0xFFB91C1C);
+    } else if (status.contains('지연')) {
       bg = const Color(0xFFFEE2E2);
-      fg = const Color(0xFF991B1B);
+      fg = const Color(0xFFB91C1C);
+      border = const Color(0xFFFCA5A5);
     } else if (status.contains('출발') || status.contains('도착')) {
       bg = const Color(0xFFDCFCE7);
       fg = const Color(0xFF166534);
+      border = const Color(0xFF86EFAC);
     } else if (status.contains('탑승')) {
       bg = const Color(0xFFFFEDD5);
       fg = const Color(0xFFC2410C);
+      border = const Color(0xFFFDBA74);
     }
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(4)),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: border, width: 0.8),
+      ),
       child: Text(
         status,
         maxLines: 1,
         softWrap: false,
-        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: fg),
+        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: fg),
       ),
     );
   }
@@ -1300,7 +1461,8 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
             itemBuilder: (_, i) {
               final k = keys[i];
               final r = _findRecordForKey(k, idx);
-              final flt = r != null ? '${r['편명']}' : k.split(':').last;
+              final keyParts = k.split(':');
+              final flt = r != null ? '${r['편명']}' : keyParts.last;
               final dayMon = r != null ? _fmtDayMon(r) : _fmtDayMonFromKey(k);
               final dd = _extractDd(r, k);
               final zone = r != null ? _getStandZone(r) : '-';
@@ -1313,7 +1475,9 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               final eta = r != null ? (hasActual ? '-' : _fmtHHMM(r['ETD/A'])) : '-';
               final atd = r != null ? _fmtHHMM(atdRaw) : '-';
               final statusStr = r != null ? (r['현황'] ?? '').toString().trim() : '';
-              final isIn = r?['구분'] == 'INBOUND';
+              final isIn = r != null
+                  ? (r['구분'] == 'INBOUND')
+                  : (keyParts.length == 3 && keyParts[1] == 'INBOUND');
               final isCancel = statusStr.contains('결항');
               final schedLbl = isIn ? 'STA' : 'STD';
               final estLbl = isIn ? 'ETA' : 'ETD';
@@ -1562,32 +1726,76 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     }
   }
 
-  double _standXRatio(String zone, int n) {
+  Offset _standPinPos(String zone, int n) {
     if (zone == 'T1') {
-      final clamped = n.clamp(1, 50);
-      return 0.88 - ((clamped - 1) / 49.0) * 0.76;
+      final c = n.clamp(1, 50);
+      if (c <= 20) {
+        final t = (c - 1) / 19.0;
+        return Offset(0.90 - t * 0.23, 0.72 - t * 0.33);
+      }
+      if (c <= 30) {
+        final t = (c - 21) / 9.0;
+        return Offset(0.64 - t * 0.28, 0.37);
+      }
+      final t = (c - 31) / 19.0;
+      return Offset(0.33 - t * 0.23, 0.39 + t * 0.33);
     }
     if (zone == '탑승동') {
-      final clamped = n.clamp(101, 132);
-      return 0.90 - ((clamped - 101) / 31.0) * 0.80;
+      final c = n.clamp(101, 132);
+      final pair = (c - 101) ~/ 2;
+      final x = 0.89 - (pair / 15.0) * 0.78;
+      final y = (c % 2 == 0) ? 0.33 : 0.65;
+      return Offset(x, y);
     }
     if (zone == 'T2') {
-      final clamped = n.clamp(208, 291);
-      return 0.10 + ((clamped - 208) / 83.0) * 0.80;
+      final c = n.clamp(208, 291);
+      if (c <= 229) {
+        final t = (c - 208) / 21.0;
+        return Offset((c % 2 == 0) ? 0.16 : 0.24, 0.22 + t * 0.21);
+      }
+      if (c <= 244) {
+        final t = (c - 230) / 14.0;
+        return Offset((c % 2 == 0) ? 0.16 : 0.24, 0.74 - t * 0.20);
+      }
+      if (c <= 257) {
+        final t = (c - 245) / 12.0;
+        return Offset(0.31 + t * 0.38, 0.48);
+      }
+      if (c <= 270) {
+        final t = (c - 258) / 12.0;
+        return Offset((c % 2 == 0) ? 0.84 : 0.76, 0.54 + t * 0.20);
+      }
+      final t = (c - 271) / 20.0;
+      return Offset((c % 2 == 0) ? 0.84 : 0.76, 0.43 - t * 0.21);
     }
     if (zone == '원격') {
       if (n < 500) {
         final c = n.clamp(301, 376);
-        return 0.12 + ((c - 301) / 75.0) * 0.34;
+        if (c <= 339) {
+          final t = (c - 301) / 38.0;
+          return Offset(0.12 + t * 0.32, 0.38);
+        }
+        final t = (c - 340) / 36.0;
+        return Offset(0.12 + t * 0.32, 0.64);
       }
       final c = n.clamp(501, 558);
-      return 0.54 + ((c - 501) / 57.0) * 0.34;
+      if (c <= 529) {
+        final t = (c - 501) / 28.0;
+        return Offset(0.56 + t * 0.32, 0.38);
+      }
+      final t = (c - 530) / 28.0;
+      return Offset(0.56 + t * 0.32, 0.64);
     }
     if (zone == '화물') {
       final c = n.clamp(601, 670);
-      return 0.88 - ((c - 601) / 69.0) * 0.76;
+      if (c <= 630) {
+        final t = (c - 601) / 29.0;
+        return Offset(0.88 - t * 0.35, 0.48);
+      }
+      final t = (c - 631) / 39.0;
+      return Offset(0.46 - t * 0.34, 0.48);
     }
-    return 0.50;
+    return const Offset(0.50, 0.50);
   }
 
   Widget _buildTerminalMiniMap(
@@ -1605,16 +1813,13 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       final n = int.tryParse(digits) ?? 0;
       if (n == 0) continue;
 
-      double xr = _standXRatio(mapZone, n);
-      double yr = 0.50;
-      if (mapZone == 'T1') {
-        yr = (n <= 12 || n >= 39) ? 0.56 : 0.44;
-      } else if (mapZone == 'T2') {
-        yr = (n <= 228 || n >= 272) ? 0.56 : 0.44;
-      }
+      final pos = _standPinPos(mapZone, n);
+      double xr = pos.dx;
+      double yr = pos.dy;
+
       for (final prev in pins) {
-        if ((prev.xRatio - xr).abs() < 0.06 && (prev.yRatio - yr).abs() < 0.14) {
-          yr = prev.yRatio < 0.52 ? 0.68 : 0.32;
+        if ((prev.xRatio - xr).abs() < 0.06 && (prev.yRatio - yr).abs() < 0.12) {
+          yr = (yr + (prev.yRatio < 0.52 ? 0.13 : -0.13)).clamp(0.20, 0.78);
         }
       }
       final stage = _getTaskStage(r);
@@ -1651,7 +1856,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
           const SizedBox(height: 6),
           SizedBox(
             width: double.infinity,
-            height: 104,
+            height: 128,
             child: CustomPaint(
               painter: _TerminalMiniMapPainter(mapZone, pins),
             ),
@@ -1792,10 +1997,13 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                   itemBuilder: (_, i) {
                     final k = displayKeys[i];
                     final r = _findRecordForKey(k, idx);
-                    final flt = r != null ? '${r['편명']}' : k.split(':').last;
+                    final keyParts = k.split(':');
+                    final flt = r != null ? '${r['편명']}' : keyParts.last;
                     final eff = r != null ? _getEffectiveDateTime(r) : const _EffectiveDT('', '-', '', '');
                     final dayMon = r != null ? _fmtDayMon(r) : _fmtDayMonFromKey(k);
-                    final isIn = r?['구분'] == 'INBOUND';
+                    final isIn = r != null
+                        ? (r['구분'] == 'INBOUND')
+                        : (keyParts.length == 3 && keyParts[1] == 'INBOUND');
                     final stand = r != null ? '${r['주기장'] ?? '-'}' : '-';
                     final subWing = r != null ? _getSubWingLabel(r) : '-';
                     final rawStatus = r != null ? (r['현황'] ?? '').toString().trim() : '';
@@ -2058,7 +2266,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       onSelected: (_) => setState(() => _timelineStageFilter = value),
     );
   }
-
   // ===== TAB 3: 주기장 (구역별 주기장 나열 + 선택 시 -6h ~ +6h 현황) =====
   int _compareStandNames(String a, String b) {
     final na = int.tryParse(a.replaceAll(RegExp(r'[^0-9]'), '')) ?? 99999;
@@ -2475,7 +2682,8 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               final r = _findRecordForKey(k, idx);
               if (r == null) return k;
               final eff = _getEffectiveDateTime(r);
-              return '${r['편명']}(${_fmtDayMon(r)} ${eff.hhmm} ${_getStandZone(r)} ${r['주기장'] ?? '-'})';
+              final ioTag = r['구분'] == 'INBOUND' ? 'IN' : 'OUT';
+              return '${r['편명']}($ioTag ${_fmtDayMon(r)} ${eff.hhmm} ${_getStandZone(r)} ${r['주기장'] ?? '-'})';
             }
             final sortedDone = [..._doneKeys]..sort((a, b) => _compareKeysByDateTime(a, b, idx));
             final sortedTodo = [..._todoKeys]..sort((a, b) => _compareKeysByDateTime(a, b, idx));
@@ -2559,61 +2767,92 @@ class _TerminalMiniMapPainter extends CustomPainter {
       ..style = PaintingStyle.stroke;
 
     if (zone == 'T1') {
+      // T1 실물 갈매기 날개형(서편 31~50 / 중앙 21~30 / 동편 1~20)
       final path = Path()
-        ..moveTo(w * 0.08, h * 0.65)
-        ..lineTo(w * 0.25, h * 0.42)
-        ..lineTo(w * 0.75, h * 0.42)
-        ..lineTo(w * 0.92, h * 0.65)
-        ..lineTo(w * 0.86, h * 0.72)
-        ..lineTo(w * 0.72, h * 0.54)
-        ..lineTo(w * 0.28, h * 0.54)
-        ..lineTo(w * 0.14, h * 0.72)
+        ..moveTo(w * 0.08, h * 0.72)
+        ..lineTo(w * 0.31, h * 0.34)
+        ..lineTo(w * 0.69, h * 0.34)
+        ..lineTo(w * 0.92, h * 0.72)
+        ..lineTo(w * 0.85, h * 0.78)
+        ..lineTo(w * 0.66, h * 0.48)
+        ..lineTo(w * 0.60, h * 0.48)
+        ..lineTo(w * 0.58, h * 0.60)
+        ..lineTo(w * 0.42, h * 0.60)
+        ..lineTo(w * 0.40, h * 0.48)
+        ..lineTo(w * 0.34, h * 0.48)
+        ..lineTo(w * 0.15, h * 0.78)
         ..close();
       canvas.drawPath(path, bldPaint);
       canvas.drawPath(path, linePaint);
-      _drawLabel(canvas, '서편 (31~50)', Offset(w * 0.12, h * 0.10), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '중앙 (21~30)', Offset(w * 0.50, h * 0.10), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '동편 (1~20)', Offset(w * 0.88, h * 0.10), const Color(0xFF475569), 9.5);
+      _drawLabel(canvas, '서편 (31~50)', Offset(w * 0.15, h * 0.07), const Color(0xFF475569), 9.5);
+      _drawLabel(canvas, '중앙 (21~30)', Offset(w * 0.50, h * 0.07), const Color(0xFF475569), 9.5);
+      _drawLabel(canvas, '동편 (1~20)', Offset(w * 0.85, h * 0.07), const Color(0xFF475569), 9.5);
     } else if (zone == '탑승동') {
-      final r = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.06, h * 0.42, w * 0.88, h * 0.18), const Radius.circular(6));
-      canvas.drawRRect(r, bldPaint);
-      canvas.drawRRect(r, linePaint);
-      _drawLabel(canvas, '서편 (121~132)', Offset(w * 0.16, h * 0.10), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '중앙', Offset(w * 0.50, h * 0.10), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '동편 (101~115)', Offset(w * 0.84, h * 0.10), const Color(0xFF475569), 9.5);
+      // 탑승동 실물 일자형 (북측 짝수 / 남측 홀수)
+      final pier = RRect.fromRectAndRadius(
+        Rect.fromLTWH(w * 0.08, h * 0.40, w * 0.84, h * 0.18),
+        const Radius.circular(6),
+      );
+      final core = RRect.fromRectAndRadius(
+        Rect.fromLTWH(w * 0.45, h * 0.35, w * 0.10, h * 0.28),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(pier, bldPaint);
+      canvas.drawRRect(core, bldPaint);
+      canvas.drawRRect(pier, linePaint);
+      canvas.drawRRect(core, linePaint);
+      _drawLabel(canvas, '서편 (116~132)', Offset(w * 0.16, h * 0.06), const Color(0xFF475569), 9.2);
+      _drawLabel(canvas, '북측(짝수) / 남측(홀수)', Offset(w * 0.50, h * 0.06), const Color(0xFF00205B), 9.2);
+      _drawLabel(canvas, '동편 (101~115)', Offset(w * 0.84, h * 0.06), const Color(0xFF475569), 9.2);
     } else if (zone == 'T2') {
+      // T2 4단계 확장 실물 H자형 (서편 양날개 208~244 / 중앙 245~257 / 동편 양날개 258~291)
       final path = Path()
-        ..moveTo(w * 0.08, h * 0.65)
-        ..lineTo(w * 0.24, h * 0.42)
-        ..lineTo(w * 0.76, h * 0.42)
-        ..lineTo(w * 0.92, h * 0.65)
-        ..lineTo(w * 0.86, h * 0.72)
-        ..lineTo(w * 0.72, h * 0.54)
-        ..lineTo(w * 0.28, h * 0.54)
-        ..lineTo(w * 0.14, h * 0.72)
+        ..moveTo(w * 0.16, h * 0.20)
+        ..lineTo(w * 0.24, h * 0.20)
+        ..lineTo(w * 0.24, h * 0.43)
+        ..lineTo(w * 0.76, h * 0.43)
+        ..lineTo(w * 0.76, h * 0.20)
+        ..lineTo(w * 0.84, h * 0.20)
+        ..lineTo(w * 0.84, h * 0.76)
+        ..lineTo(w * 0.76, h * 0.76)
+        ..lineTo(w * 0.76, h * 0.55)
+        ..lineTo(w * 0.60, h * 0.55)
+        ..lineTo(w * 0.58, h * 0.65)
+        ..lineTo(w * 0.42, h * 0.65)
+        ..lineTo(w * 0.40, h * 0.55)
+        ..lineTo(w * 0.24, h * 0.55)
+        ..lineTo(w * 0.24, h * 0.76)
+        ..lineTo(w * 0.16, h * 0.76)
         ..close();
       canvas.drawPath(path, bldPaint);
       canvas.drawPath(path, linePaint);
-      _drawLabel(canvas, '서편 (208~244)', Offset(w * 0.16, h * 0.10), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '중앙 (245~257)', Offset(w * 0.50, h * 0.10), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '동편 (258~291)', Offset(w * 0.84, h * 0.10), const Color(0xFF475569), 9.5);
+      _drawLabel(canvas, '서편 (208~244)', Offset(w * 0.20, h * 0.05), const Color(0xFF475569), 9.2);
+      _drawLabel(canvas, '중앙 (245~257)', Offset(w * 0.50, h * 0.05), const Color(0xFF475569), 9.2);
+      _drawLabel(canvas, '동편 (258~291)', Offset(w * 0.80, h * 0.05), const Color(0xFF475569), 9.2);
     } else if (zone == '원격') {
-      final r1 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.08, h * 0.34, w * 0.38, h * 0.36), const Radius.circular(6));
-      final r2 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.54, h * 0.34, w * 0.38, h * 0.36), const Radius.circular(6));
+      final r1 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.08, h * 0.28, w * 0.38, h * 0.46), const Radius.circular(6));
+      final r2 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.54, h * 0.28, w * 0.38, h * 0.46), const Radius.circular(6));
       canvas.drawRRect(r1, bldPaint);
       canvas.drawRRect(r2, bldPaint);
-      _drawLabel(canvas, '원격 300번대', Offset(w * 0.27, h * 0.12), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '원격 500번대', Offset(w * 0.73, h * 0.12), const Color(0xFF475569), 9.5);
+      canvas.drawRRect(r1, linePaint);
+      canvas.drawRRect(r2, linePaint);
+      canvas.drawLine(Offset(w * 0.10, h * 0.51), Offset(w * 0.44, h * 0.51), linePaint);
+      canvas.drawLine(Offset(w * 0.56, h * 0.51), Offset(w * 0.90, h * 0.51), linePaint);
+      _drawLabel(canvas, '원격 300번대', Offset(w * 0.27, h * 0.08), const Color(0xFF475569), 9.5);
+      _drawLabel(canvas, '원격 500번대', Offset(w * 0.73, h * 0.08), const Color(0xFF475569), 9.5);
     } else {
-      final r = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.08, h * 0.38, w * 0.84, h * 0.28), const Radius.circular(6));
-      canvas.drawRRect(r, bldPaint);
-      canvas.drawRRect(r, linePaint);
-      _drawLabel(canvas, '화물 서편 (631~)', Offset(w * 0.20, h * 0.10), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '화물 동편 (601~630)', Offset(w * 0.80, h * 0.10), const Color(0xFF475569), 9.5);
+      final r1 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.08, h * 0.38, w * 0.40, h * 0.24), const Radius.circular(6));
+      final r2 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.52, h * 0.38, w * 0.40, h * 0.24), const Radius.circular(6));
+      canvas.drawRRect(r1, bldPaint);
+      canvas.drawRRect(r2, bldPaint);
+      canvas.drawRRect(r1, linePaint);
+      canvas.drawRRect(r2, linePaint);
+      _drawLabel(canvas, '화물 서편 (631~)', Offset(w * 0.28, h * 0.09), const Color(0xFF475569), 9.5);
+      _drawLabel(canvas, '화물 동편 (601~630)', Offset(w * 0.72, h * 0.09), const Color(0xFF475569), 9.5);
     }
 
     if (pins.isEmpty) {
-      _drawLabel(canvas, '$zone 내 표시할 주기장 없음', Offset(w * 0.50, h * 0.80), const Color(0xFF64748B), 10);
+      _drawLabel(canvas, '$zone 내 표시할 주기장 없음', Offset(w * 0.50, h * 0.84), const Color(0xFF64748B), 10);
       return;
     }
 
@@ -2637,7 +2876,7 @@ class _TerminalMiniMapPainter extends CustomPainter {
       canvas.drawCircle(center, 10.0, Paint()..color = p.color);
       _drawLabel(canvas, '${p.order}', center, Colors.white, 10.0, bold: true, centerY: true);
 
-      final labelY = math.min(h - 9.0, cy + 16.0);
+      final labelY = p.yRatio > 0.66 ? math.max(10.0, cy - 15.0) : math.min(h - 9.0, cy + 15.5);
       _drawLabel(canvas, p.stand, Offset(cx, labelY), const Color(0xFF0F172A), 9.0, bold: true, centerY: true);
     }
   }
