@@ -45,8 +45,18 @@ class _PinPoint {
   final String stand;
   final double xRatio;
   final double yRatio;
+  final double rawX;
+  final double rawY;
   final Color color;
-  const _PinPoint(this.order, this.stand, this.xRatio, this.yRatio, this.color);
+  const _PinPoint(
+    this.order,
+    this.stand,
+    this.xRatio,
+    this.yRatio,
+    this.rawX,
+    this.rawY,
+    this.color,
+  );
 }
 
 class MainHomeScreen extends StatefulWidget {
@@ -147,6 +157,17 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     final h = int.tryParse(parts[0]) ?? -1;
     final m = int.tryParse(parts[1]) ?? -1;
     return (h < 0 || m < 0) ? -1 : h * 60 + m;
+  }
+
+  DateTime? _toEffDateTimeObj(_EffectiveDT eff) {
+    if (eff.ymd.length != 8) return null;
+    final mins = _parseMins(eff.hhmm);
+    if (mins < 0) return null;
+    final y = int.tryParse(eff.ymd.substring(0, 4));
+    final m = int.tryParse(eff.ymd.substring(4, 6));
+    final d = int.tryParse(eff.ymd.substring(6, 8));
+    if (y == null || m == null || d == null) return null;
+    return DateTime(y, m, d, mins ~/ 60, mins % 60);
   }
 
   String _shiftYmd(String ymd, int days) {
@@ -256,8 +277,9 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       return '탑승동 서편';
     }
     if (zone == 'T2') {
-      if (n <= 244) return 'T2 서편';
-      if (n <= 257) return 'T2 중앙';
+      // 인천공항 공식 구역: 208~247 서편(231 인근), 248~253 중앙, 254~291 동편(268 인근)
+      if (n <= 247) return 'T2 서편';
+      if (n <= 253) return 'T2 중앙';
       return 'T2 동편';
     }
     if (zone == '원격') {
@@ -576,7 +598,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         final normFlt = _normalizeFlt(flt);
         final explicitGubun = (ioIdx >= 0 && cols.length > ioIdx) ? _parseCsvGubun(cols[ioIdx]) : '';
 
-        // 등록할 (일자코드, 구분) 목록 결정
         final targets = <(String, String)>[];
         if (explicitGubun.isNotEmpty) {
           targets.add((ymd, explicitGubun));
@@ -594,7 +615,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
             }
           }
           if (targets.isEmpty) {
-            // DB에 아직 없는 날짜의 편명이면 기존 2파트 키로 폴백 등록
             targets.add((ymd, ''));
           }
         }
@@ -631,7 +651,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     await _savePrefs();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('CSV에서 $added편을 [해야 할 일]에 시간순으로 등록했습니다.')),
+        SnackBar(content: Text('CSV에서 $added편을 [해야 할 일]에 등록했습니다.')),
       );
     }
   }
@@ -1256,6 +1276,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       await _savePrefs();
     }
   }
+
   Map<String, Map<String, Map<String, dynamic>>> _buildKeyIndexes() {
     final byFullKey = <String, Map<String, dynamic>>{};
     final byDdFullKey = <String, Map<String, dynamic>>{};
@@ -1373,7 +1394,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     );
   }
 
-  // ===== TAB 1: MY JOB =====
+  // ===== TAB 1: MY JOB (방법 A: 길게 눌러 드래그로 순서 변경) =====
   Widget _buildMyJobTab() {
     final idx = _buildKeyIndexes();
 
@@ -1395,8 +1416,8 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       return r == null || _getStandZone(r) == _jobTermFilter;
     }
 
-    final todos = _todoKeys.where(matchTerm).toList()
-      ..sort((a, b) => _compareKeysByDateTime(a, b, idx));
+    // 해야 할 일: 사용자가 정한 _todoKeys 순서 그대로 유지
+    final todos = _todoKeys.where(matchTerm).toList();
     final dones = _doneKeys.where(matchTerm).toList()
       ..sort((a, b) => _compareKeysByDateTime(a, b, idx));
 
@@ -1430,13 +1451,277 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         Expanded(
           child: Row(
             children: [
-              Expanded(flex: 2, child: _kanbanColumn('해야 할 일 (${todos.length})', Colors.blue.shade100, todos, idx, true)),
+              Expanded(
+                flex: 2,
+                child: _kanbanColumn(
+                  '해야 할 일 (${todos.length})',
+                  Colors.blue.shade100,
+                  todos,
+                  idx,
+                  true,
+                  matchTerm: matchTerm,
+                ),
+              ),
               const VerticalDivider(width: 1),
-              Expanded(flex: 1, child: _kanbanColumn('완료한 일 (${dones.length})', Colors.green.shade100, dones, idx, false)),
+              Expanded(
+                flex: 1,
+                child: _kanbanColumn(
+                  '완료한 일 (${dones.length})',
+                  Colors.green.shade100,
+                  dones,
+                  idx,
+                  false,
+                ),
+              ),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildKanbanCard(
+    String k,
+    Map<String, Map<String, Map<String, dynamic>>> idx,
+    bool isTodo,
+  ) {
+    final r = _findRecordForKey(k, idx);
+    final keyParts = k.split(':');
+    final flt = r != null ? '${r['편명']}' : keyParts.last;
+    final dayMon = r != null ? _fmtDayMon(r) : _fmtDayMonFromKey(k);
+    final dd = _extractDd(r, k);
+    final zone = r != null ? _getStandZone(r) : '-';
+    final stand = r != null ? '${r['주기장'] ?? '-'}' : '-';
+    final regRaw = r != null ? (r['등록기호'] ?? '').toString().trim() : '';
+    final reg = regRaw.isEmpty ? '-' : regRaw;
+    final std = r != null ? _fmtHHMM(r['STD/A']) : '-';
+    final atdRaw = r != null ? (r['ATD/A'] ?? '').toString().trim() : '';
+    final hasActual = atdRaw.isNotEmpty;
+    final eta = r != null ? (hasActual ? '-' : _fmtHHMM(r['ETD/A'])) : '-';
+    final atd = r != null ? _fmtHHMM(atdRaw) : '-';
+    final statusStr = r != null ? (r['현황'] ?? '').toString().trim() : '';
+    final isIn = r != null
+        ? (r['구분'] == 'INBOUND')
+        : (keyParts.length == 3 && keyParts[1] == 'INBOUND');
+    final isCancel = statusStr.contains('결항');
+    final schedLbl = isIn ? 'STA' : 'STD';
+    final estLbl = isIn ? 'ETA' : 'ETD';
+    final actLbl = isIn ? 'ATA' : 'ATD';
+
+    return Dismissible(
+      key: ValueKey('${isTodo ? 'todo' : 'done'}_$k'),
+      direction: isTodo ? DismissDirection.startToEnd : DismissDirection.endToStart,
+      onDismissed: (_) {
+        setState(() {
+          if (isTodo) {
+            _todoKeys.remove(k);
+            if (!_doneKeys.contains(k)) _doneKeys.insert(0, k);
+          } else {
+            _doneKeys.remove(k);
+            if (!_todoKeys.contains(k)) _todoKeys.add(k);
+          }
+        });
+        _savePrefs();
+      },
+      background: Container(
+        color: isTodo ? Colors.teal : Colors.orange,
+        alignment: isTodo ? Alignment.centerLeft : Alignment.centerRight,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Icon(isTodo ? Icons.check : Icons.undo, color: Colors.white),
+      ),
+      child: Card(
+        color: isCancel
+            ? const Color(0xFFFEF2F2)
+            : (isIn ? const Color(0xFFF0F9FF) : const Color(0xFFFFFBEB)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: r?['_changed'] == true ? const BorderSide(color: Colors.deepOrange, width: 1.5) : BorderSide.none,
+        ),
+        margin: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: double.infinity,
+            decoration: isTodo
+                ? BoxDecoration(
+                    border: Border(
+                      left: BorderSide(
+                        color: isIn ? const Color(0xFF2563EB) : const Color(0xFFEA580C),
+                        width: 4.5,
+                      ),
+                    ),
+                  )
+                : null,
+            child: InkWell(
+              onTap: r != null
+                  ? () => _showFlightDetailSheet(r)
+                  : () => _confirmDeleteJobItem(k, flt, isTodo),
+              // 방법 A: 해야 할 일은 길게 누르기를 드래그 순서 변경 전용으로 사용하고, 완료한 일은 길게 누르기 삭제 유지
+              onLongPress: isTodo ? null : () => _confirmDeleteJobItem(k, flt, false),
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: isTodo
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(flt, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                                        if (statusStr.isNotEmpty) ...[
+                                          const SizedBox(width: 6),
+                                          _buildStatusBadge(statusStr),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                dayMon,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black54),
+                              ),
+                              const SizedBox(width: 4),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () => _confirmDeleteJobItem(k, flt, true),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(2),
+                                  child: Icon(Icons.close, size: 15, color: Colors.black45),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '$zone · 주기장 $stand',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                reg,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: isIn ? const Color(0xFFDBEAFE) : const Color(0xFFFFEDD5),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      isIn ? 'IN/B' : 'OUT/B',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: isIn ? const Color(0xFF1D4ED8) : const Color(0xFFC2410C),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  if (hasActual) ...[
+                                    Text(
+                                      '$schedLbl $std',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Text(
+                                      '$actLbl $atd',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0D9488)),
+                                    ),
+                                  ] else
+                                    Text(
+                                      '$schedLbl $std · $estLbl $eta',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                '$flt / $dd',
+                                maxLines: 1,
+                                softWrap: false,
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            hasActual ? '$actLbl $atd' : '$estLbl $eta',
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: hasActual ? FontWeight.bold : FontWeight.w600,
+                              color: hasActual ? const Color(0xFF0D9488) : Colors.black54,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '주기장 $stand',
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1445,251 +1730,112 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     Color headerBg,
     List<String> keys,
     Map<String, Map<String, Map<String, dynamic>>> idx,
-    bool isTodo,
-  ) {
+    bool isTodo, {
+    bool Function(String)? matchTerm,
+  }) {
     return Column(
       children: [
         Container(
           width: double.infinity,
           color: headerBg,
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-          child: Text(title, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-        ),
-        Expanded(
-          child: ListView.builder(
-            itemCount: keys.length,
-            itemBuilder: (_, i) {
-              final k = keys[i];
-              final r = _findRecordForKey(k, idx);
-              final keyParts = k.split(':');
-              final flt = r != null ? '${r['편명']}' : keyParts.last;
-              final dayMon = r != null ? _fmtDayMon(r) : _fmtDayMonFromKey(k);
-              final dd = _extractDd(r, k);
-              final zone = r != null ? _getStandZone(r) : '-';
-              final stand = r != null ? '${r['주기장'] ?? '-'}' : '-';
-              final regRaw = r != null ? (r['등록기호'] ?? '').toString().trim() : '';
-              final reg = regRaw.isEmpty ? '-' : regRaw;
-              final std = r != null ? _fmtHHMM(r['STD/A']) : '-';
-              final atdRaw = r != null ? (r['ATD/A'] ?? '').toString().trim() : '';
-              final hasActual = atdRaw.isNotEmpty;
-              final eta = r != null ? (hasActual ? '-' : _fmtHHMM(r['ETD/A'])) : '-';
-              final atd = r != null ? _fmtHHMM(atdRaw) : '-';
-              final statusStr = r != null ? (r['현황'] ?? '').toString().trim() : '';
-              final isIn = r != null
-                  ? (r['구분'] == 'INBOUND')
-                  : (keyParts.length == 3 && keyParts[1] == 'INBOUND');
-              final isCancel = statusStr.contains('결항');
-              final schedLbl = isIn ? 'STA' : 'STD';
-              final estLbl = isIn ? 'ETA' : 'ETD';
-              final actLbl = isIn ? 'ATA' : 'ATD';
-
-              return Dismissible(
-                key: ValueKey('${isTodo ? 'todo' : 'done'}_$k'),
-                direction: isTodo ? DismissDirection.startToEnd : DismissDirection.endToStart,
-                onDismissed: (_) {
-                  setState(() {
-                    if (isTodo) {
-                      _todoKeys.remove(k);
-                      if (!_doneKeys.contains(k)) _doneKeys.insert(0, k);
-                    } else {
-                      _doneKeys.remove(k);
-                      if (!_todoKeys.contains(k)) _todoKeys.add(k);
-                    }
-                  });
-                  _savePrefs();
-                },
-                background: Container(
-                  color: isTodo ? Colors.teal : Colors.orange,
-                  alignment: isTodo ? Alignment.centerLeft : Alignment.centerRight,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Icon(isTodo ? Icons.check : Icons.undo, color: Colors.white),
-                ),
-                child: Card(
-                  color: isCancel
-                      ? const Color(0xFFFEF2F2)
-                      : (isIn ? const Color(0xFFF0F9FF) : const Color(0xFFFFFBEB)),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    side: r?['_changed'] == true ? const BorderSide(color: Colors.deepOrange, width: 1.5) : BorderSide.none,
-                  ),
-                  margin: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      width: double.infinity,
-                      decoration: isTodo
-                          ? BoxDecoration(
-                              border: Border(
-                                left: BorderSide(
-                                  color: isIn ? const Color(0xFF2563EB) : const Color(0xFFEA580C),
-                                  width: 4.5,
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+          child: isTodo
+              ? Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: _todoKeys.length < 2
+                          ? null
+                          : () {
+                              setState(() {
+                                _todoKeys.sort((a, b) => _compareKeysByDateTime(a, b, idx));
+                              });
+                              _savePrefs();
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('해야 할 일을 시간순으로 정렬했습니다.'),
+                                  duration: Duration(seconds: 1),
                                 ),
-                              ),
-                            )
-                          : null,
-                      child: InkWell(
-                        onTap: r != null
-                            ? () => _showFlightDetailSheet(r)
-                            : () => _confirmDeleteJobItem(k, flt, isTodo),
-                        onLongPress: () => _confirmDeleteJobItem(k, flt, isTodo),
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: isTodo
-                              ? Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Align(
-                                            alignment: Alignment.centerLeft,
-                                            child: FittedBox(
-                                              fit: BoxFit.scaleDown,
-                                              alignment: Alignment.centerLeft,
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Text(flt, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                                                  if (statusStr.isNotEmpty) ...[
-                                                    const SizedBox(width: 6),
-                                                    _buildStatusBadge(statusStr),
-                                                  ],
-                                                ],
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          dayMon,
-                                          maxLines: 1,
-                                          softWrap: false,
-                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black54),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            '$zone · 주기장 $stand',
-                                            maxLines: 1,
-                                            softWrap: false,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          reg,
-                                          maxLines: 1,
-                                          softWrap: false,
-                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        alignment: Alignment.centerLeft,
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                              decoration: BoxDecoration(
-                                                color: isIn ? const Color(0xFFDBEAFE) : const Color(0xFFFFEDD5),
-                                                borderRadius: BorderRadius.circular(4),
-                                              ),
-                                              child: Text(
-                                                isIn ? 'IN/B' : 'OUT/B',
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                style: TextStyle(
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: isIn ? const Color(0xFF1D4ED8) : const Color(0xFFC2410C),
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            if (hasActual) ...[
-                                              Text(
-                                                '$schedLbl $std',
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                style: const TextStyle(fontSize: 11, color: Colors.black87),
-                                              ),
-                                              const SizedBox(width: 12),
-                                              Text(
-                                                '$actLbl $atd',
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0D9488)),
-                                              ),
-                                            ] else
-                                              Text(
-                                                '$schedLbl $std · $estLbl $eta',
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                style: const TextStyle(fontSize: 11, color: Colors.black87),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                )
-                              : Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        alignment: Alignment.centerLeft,
-                                        child: Text(
-                                          '$flt / $dd',
-                                          maxLines: 1,
-                                          softWrap: false,
-                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      hasActual ? '$actLbl $atd' : '$estLbl $eta',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: hasActual ? FontWeight.bold : FontWeight.w600,
-                                        color: hasActual ? const Color(0xFF0D9488) : Colors.black54,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      '주기장 $stand',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
-                                    ),
-                                  ],
-                                ),
+                              );
+                            },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xBFFFFFFF),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFF93C5FD)),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.schedule, size: 12, color: Color(0xFF00205B)),
+                            SizedBox(width: 3),
+                            Text('시간순', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFF00205B))),
+                          ],
                         ),
                       ),
                     ),
-                  ),
-                ),
-              );
-            },
+                  ],
+                )
+              : Text(title, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+        ),
+        if (isTodo)
+          Container(
+            width: double.infinity,
+            color: const Color(0xFFEFF6FF),
+            padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
+            child: const Text(
+              '↕ 길게 눌러 위·아래 순서 변경  ·  → 밀어서 완료',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xFF1E40AF)),
+            ),
           ),
+        Expanded(
+          child: isTodo
+              ? ReorderableListView.builder(
+                  itemCount: keys.length,
+                  onReorder: (oldIndex, newIndex) {
+                    setState(() {
+                      if (newIndex > oldIndex) newIndex--;
+                      final reordered = [...keys];
+                      final moved = reordered.removeAt(oldIndex);
+                      reordered.insert(newIndex, moved);
+                      if (matchTerm == null || _jobTermFilter == '전체') {
+                        _todoKeys = reordered;
+                      } else {
+                        int ri = 0;
+                        for (int idxAll = 0; idxAll < _todoKeys.length; idxAll++) {
+                          if (matchTerm(_todoKeys[idxAll])) {
+                            _todoKeys[idxAll] = reordered[ri++];
+                          }
+                        }
+                      }
+                    });
+                    _savePrefs();
+                  },
+                  proxyDecorator: (child, index, animation) {
+                    return Material(
+                      elevation: 6,
+                      borderRadius: BorderRadius.circular(8),
+                      color: Colors.transparent,
+                      child: child,
+                    );
+                  },
+                  itemBuilder: (_, i) => _buildKanbanCard(keys[i], idx, true),
+                )
+              : ListView.builder(
+                  itemCount: keys.length,
+                  itemBuilder: (_, i) => _buildKanbanCard(keys[i], idx, false),
+                ),
         ),
       ],
     );
@@ -1726,6 +1872,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     }
   }
 
+  // 실제 인천공항 구역별 게이트 정규화 좌표 (0.0~1.0)
   Offset _standPinPos(String zone, int n) {
     if (zone == 'T1') {
       final c = n.clamp(1, 50);
@@ -1748,25 +1895,111 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       return Offset(x, y);
     }
     if (zone == 'T2') {
+      // 실제 인천공항 T2 지도(4단계 확장 208~291) 기준 H자 외곽 루프 배치:
+      // 우측 서편 하단(208~231) → 우측 서편 상단(232~247) → 중앙(248~253) → 좌측 동편 상단(254~269) → 좌측 동편 하단(270~291)
       final c = n.clamp(208, 291);
-      if (c <= 229) {
-        final t = (c - 208) / 21.0;
-        return Offset((c % 2 == 0) ? 0.16 : 0.24, 0.22 + t * 0.21);
+
+      // 1) 서편 남단 원형 헤드 (208~217, 반시계: 내측→바닥→외측)
+      const westSouthHead = <int, Offset>{
+        208: Offset(0.730, 0.790),
+        209: Offset(0.745, 0.825),
+        210: Offset(0.760, 0.850),
+        211: Offset(0.775, 0.865),
+        212: Offset(0.790, 0.875),
+        213: Offset(0.805, 0.875),
+        214: Offset(0.820, 0.875),
+        215: Offset(0.835, 0.865),
+        216: Offset(0.855, 0.845),
+        217: Offset(0.870, 0.800),
+      };
+      if (westSouthHead.containsKey(c)) return westSouthHead[c]!;
+
+      // 2) 서편 하단 직선 윙 (218~224 아래→위, 225 내측, 226~231 교차부 위로 연결)
+      if (c >= 218 && c <= 224) {
+        final t = (c - 218) / 6.0;
+        return Offset(0.860, 0.740 - t * 0.160);
       }
-      if (c <= 244) {
-        final t = (c - 230) / 14.0;
-        return Offset((c % 2 == 0) ? 0.16 : 0.24, 0.74 - t * 0.20);
+      if (c == 225) return const Offset(0.820, 0.550);
+      if (c >= 226 && c <= 231) {
+        final t = (c - 226) / 5.0;
+        return Offset(0.860, 0.540 - t * 0.080);
       }
-      if (c <= 257) {
-        final t = (c - 245) / 12.0;
-        return Offset(0.31 + t * 0.38, 0.48);
+
+      // 3) 서편 상단 직선 윙 외곽 (232~237 아래→위)
+      if (c >= 232 && c <= 237) {
+        final t = (c - 232) / 5.0;
+        return Offset(0.860, 0.410 - t * 0.170);
       }
-      if (c <= 270) {
-        final t = (c - 258) / 12.0;
-        return Offset((c % 2 == 0) ? 0.84 : 0.76, 0.54 + t * 0.20);
+
+      // 4) 서편 북단 원형 헤드 (238~241 반시계)
+      const westNorthHead = <int, Offset>{
+        238: Offset(0.855, 0.180),
+        239: Offset(0.835, 0.150),
+        240: Offset(0.805, 0.145),
+        241: Offset(0.775, 0.165),
+      };
+      if (westNorthHead.containsKey(c)) return westNorthHead[c]!;
+
+      // 5) 서편 상단 윙 내곽 (242~247 위→아래)
+      if (c >= 242 && c <= 247) {
+        final t = (c - 242) / 5.0;
+        return Offset(0.760, 0.210 + t * 0.190);
       }
-      final t = (c - 271) / 20.0;
-      return Offset((c % 2 == 0) ? 0.84 : 0.76, 0.43 - t * 0.21);
+
+      // 6) 중앙 북측 본관 라인 (248~253 우→좌)
+      if (c >= 248 && c <= 253) {
+        final t = (c - 248) / 5.0;
+        return Offset(0.700 - t * 0.400, 0.430);
+      }
+
+      // 7) 동편 상단 윙 내곽 (254~257 아래→위)
+      if (c >= 254 && c <= 257) {
+        final t = (c - 254) / 3.0;
+        return Offset(0.240, 0.400 - t * 0.170);
+      }
+
+      // 8) 동편 북단 원형 헤드 (258~264 반시계)
+      const eastNorthHead = <int, Offset>{
+        258: Offset(0.240, 0.190),
+        259: Offset(0.225, 0.160),
+        260: Offset(0.200, 0.145),
+        261: Offset(0.175, 0.150),
+        262: Offset(0.155, 0.170),
+        263: Offset(0.145, 0.195),
+        264: Offset(0.140, 0.220),
+      };
+      if (eastNorthHead.containsKey(c)) return eastNorthHead[c]!;
+
+      // 9) 동편 상단 직선 윙 외곽 (265~269 위→아래)
+      if (c >= 265 && c <= 269) {
+        final t = (c - 265) / 4.0;
+        return Offset(0.140, 0.270 + t * 0.200);
+      }
+
+      // 10) 동편 하단 직선 윙 (270~272, 273 내측, 274~281 위→아래)
+      if (c >= 270 && c <= 272) {
+        return Offset(0.140, 0.490 + (c - 270) * 0.015);
+      }
+      if (c == 273) return const Offset(0.180, 0.540);
+      if (c >= 274 && c <= 281) {
+        final t = (c - 274) / 7.0;
+        return Offset(0.140, 0.550 + t * 0.200);
+      }
+
+      // 11) 동편 남단 원형 헤드 (282~291 반시계: 외측→바닥→내측)
+      const eastSouthHead = <int, Offset>{
+        282: Offset(0.140, 0.785),
+        283: Offset(0.145, 0.825),
+        284: Offset(0.160, 0.855),
+        285: Offset(0.175, 0.870),
+        286: Offset(0.190, 0.875),
+        287: Offset(0.205, 0.875),
+        288: Offset(0.220, 0.875),
+        289: Offset(0.235, 0.865),
+        290: Offset(0.250, 0.840),
+        291: Offset(0.270, 0.800),
+      };
+      return eastSouthHead[c] ?? const Offset(0.190, 0.820);
     }
     if (zone == '원격') {
       if (n < 500) {
@@ -1798,6 +2031,147 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     return const Offset(0.50, 0.50);
   }
 
+  // 건물 내부 복도를 따라 꺾이는 웨이포인트 생성 (H자·갈매기형 허공 직선 횡단 방지)
+  static List<Offset> _corridorWaypoints(String zone, Offset p1, Offset p2) {
+    if (zone == 'T2') {
+      String side(Offset p) {
+        if (p.dx >= 0.72) return 'W'; // 서편 윙 (우측)
+        if (p.dx <= 0.28) return 'E'; // 동편 윙 (좌측)
+        return 'C'; // 중앙 본관
+      }
+
+      final s1 = side(p1);
+      final s2 = side(p2);
+      const westSpineX = 0.810;
+      const eastSpineX = 0.190;
+      const centerSpineY = 0.455;
+
+      if (s1 == s2) {
+        if (s1 == 'C') return [p1, p2];
+        final spineX = s1 == 'W' ? westSpineX : eastSpineX;
+        if ((p1.dy - p2.dy).abs() < 0.06) return [p1, p2];
+        return [
+          p1,
+          Offset(spineX, p1.dy.clamp(0.17, 0.84)),
+          Offset(spineX, p2.dy.clamp(0.17, 0.84)),
+          p2,
+        ];
+      }
+
+      // 서로 다른 구역 (서편 ↔ 중앙 ↔ 동편)
+      final pts = <Offset>[p1];
+      if (s1 == 'W') {
+        final nearJunction = p1.dx <= 0.765 && p1.dy >= 0.38 && p1.dy <= 0.48;
+        if (!nearJunction) {
+          pts.add(Offset(westSpineX, p1.dy.clamp(0.17, 0.84)));
+          pts.add(const Offset(westSpineX, centerSpineY));
+        } else {
+          pts.add(const Offset(0.765, centerSpineY));
+        }
+      } else if (s1 == 'E') {
+        final nearJunction = p1.dx >= 0.235 && p1.dy >= 0.38 && p1.dy <= 0.48;
+        if (!nearJunction) {
+          pts.add(Offset(eastSpineX, p1.dy.clamp(0.17, 0.84)));
+          pts.add(const Offset(eastSpineX, centerSpineY));
+        } else {
+          pts.add(const Offset(0.235, centerSpineY));
+        }
+      } else {
+        pts.add(Offset(p1.dx, centerSpineY));
+      }
+
+      if (s2 == 'W') {
+        final nearJunction = p2.dx <= 0.765 && p2.dy >= 0.38 && p2.dy <= 0.48;
+        if (!nearJunction) {
+          pts.add(const Offset(westSpineX, centerSpineY));
+          pts.add(Offset(westSpineX, p2.dy.clamp(0.17, 0.84)));
+        } else {
+          pts.add(const Offset(0.765, centerSpineY));
+        }
+      } else if (s2 == 'E') {
+        final nearJunction = p2.dx >= 0.235 && p2.dy >= 0.38 && p2.dy <= 0.48;
+        if (!nearJunction) {
+          pts.add(const Offset(eastSpineX, centerSpineY));
+          pts.add(Offset(eastSpineX, p2.dy.clamp(0.17, 0.84)));
+        } else {
+          pts.add(const Offset(0.235, centerSpineY));
+        }
+      } else {
+        pts.add(Offset(p2.dx, centerSpineY));
+      }
+      pts.add(p2);
+      return pts;
+    }
+
+    if (zone == 'T1') {
+      String wing(Offset p) {
+        if (p.dx <= 0.34) return 'W';
+        if (p.dx >= 0.66) return 'E';
+        return 'C';
+      }
+
+      final w1 = wing(p1);
+      final w2 = wing(p2);
+      if (w1 == w2) return [p1, p2];
+      final pts = <Offset>[p1];
+      if (w1 == 'W' && w2 == 'E') {
+        pts.add(const Offset(0.34, 0.40));
+        pts.add(const Offset(0.66, 0.40));
+      } else if (w1 == 'E' && w2 == 'W') {
+        pts.add(const Offset(0.66, 0.40));
+        pts.add(const Offset(0.34, 0.40));
+      } else if (w1 == 'W' || w2 == 'W') {
+        pts.add(const Offset(0.34, 0.40));
+      } else {
+        pts.add(const Offset(0.66, 0.40));
+      }
+      pts.add(p2);
+      return pts;
+    }
+
+    return [p1, p2];
+  }
+
+  // 실제 인천공항 건축 치수 비례 보행 거리(m) 및 예상 도보 시간(분)
+  (int meters, int walkMins) _estimateWalkDistance(String zone, int n1, int n2) {
+    if (n1 == 0 || n2 == 0) return (0, 0);
+    if (n1 == n2) return (0, 0);
+    final p1 = _standPinPos(zone, n1);
+    final p2 = _standPinPos(zone, n2);
+    final path = _corridorWaypoints(zone, p1, p2);
+
+    double scaleX = 1000.0;
+    double scaleY = 1000.0;
+    if (zone == 'T2') {
+      // T2 4단계: 동서 복도 윙간 폭(~780m / 0.62 = 1260), 남북 윙 끝~끝(~920m / 0.73 = 1260)
+      scaleX = 1260.0;
+      scaleY = 1260.0;
+    } else if (zone == 'T1') {
+      scaleX = 1180.0;
+      scaleY = 900.0;
+    } else if (zone == '탑승동') {
+      scaleX = 1120.0;
+      scaleY = 180.0;
+    } else if (zone == '화물') {
+      scaleX = 1200.0;
+      scaleY = 400.0;
+    } else if (zone == '원격') {
+      scaleX = 1400.0;
+      scaleY = 800.0;
+    }
+
+    double totalMeters = 0.0;
+    for (int i = 0; i < path.length - 1; i++) {
+      final dx = (path[i + 1].dx - path[i].dx) * scaleX;
+      final dy = (path[i + 1].dy - path[i].dy) * scaleY;
+      totalMeters += math.sqrt(dx * dx + dy * dy);
+    }
+
+    final roundedM = ((totalMeters / 10).round() * 10).clamp(30, 3500);
+    final mins = (roundedM / 75.0).ceil().clamp(1, 60);
+    return (roundedM, mins);
+  }
+
   Widget _buildTerminalMiniMap(
     String mapZone,
     List<String> keys,
@@ -1818,17 +2192,23 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       double yr = pos.dy;
 
       for (final prev in pins) {
-        if ((prev.xRatio - xr).abs() < 0.06 && (prev.yRatio - yr).abs() < 0.12) {
-          yr = (yr + (prev.yRatio < 0.52 ? 0.13 : -0.13)).clamp(0.20, 0.78);
+        if ((prev.xRatio - xr).abs() < 0.035 && (prev.yRatio - yr).abs() < 0.055) {
+          if (mapZone == 'T2' && (xr <= 0.25 || xr >= 0.75)) {
+            yr = (yr + (prev.yRatio < 0.50 ? 0.055 : -0.055)).clamp(0.14, 0.88);
+          } else {
+            yr = (yr + (prev.yRatio < 0.52 ? 0.09 : -0.09)).clamp(0.16, 0.84);
+          }
         }
       }
       final stage = _getTaskStage(r);
-      pins.add(_PinPoint(i + 1, standStr, xr, yr, _stageColor(stage)));
+      pins.add(_PinPoint(i + 1, standStr, xr, yr, pos.dx, pos.dy, _stageColor(stage)));
     }
 
     final routePreview = pins.isEmpty
         ? '이 구역에 배정된 주기장이 없습니다.'
         : pins.map((p) => '${p.order}) ${p.stand}번').join('  →  ');
+
+    final double mapHeight = mapZone == 'T2' ? 190.0 : 132.0;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(10, 6, 10, 4),
@@ -1856,7 +2236,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
           const SizedBox(height: 6),
           SizedBox(
             width: double.infinity,
-            height: 128,
+            height: mapHeight,
             child: CustomPaint(
               painter: _TerminalMiniMapPainter(mapZone, pins),
             ),
@@ -1887,12 +2267,12 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       }
     }
 
+    // MY JOB에서 사용자가 지정한 _todoKeys 순서 그대로 반영
     final zoneFiltered = _todoKeys.where((k) {
       if (_jobTermFilter == '전체') return true;
       final r = _findRecordForKey(k, idx);
       return r == null || _getStandZone(r) == _jobTermFilter;
-    }).toList()
-      ..sort((a, b) => _compareKeysByDateTime(a, b, idx));
+    }).toList();
 
     int nowCount = 0;
     int waitCount = 0;
@@ -2021,22 +2401,25 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                         final nextZone = _getStandZone(nextR);
                         final curStand = (r['주기장'] ?? '').toString().trim();
                         final nextStand = (nextR['주기장'] ?? '').toString().trim();
+                        final curNum = int.tryParse(curStand.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+                        final nextNum = int.tryParse(nextStand.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
                         final curWing = _getSubWingLabel(r);
                         final nextWing = _getSubWingLabel(nextR);
 
                         final curEff = _getEffectiveDateTime(r);
                         final nextEff = _getEffectiveDateTime(nextR);
                         String gapStr = '';
-                        final m1 = _parseMins(curEff.hhmm);
-                        final m2 = _parseMins(nextEff.hhmm);
-                        if (m1 >= 0 && m2 >= 0) {
-                          int diff = m2 - m1;
-                          if (curEff.ymd != nextEff.ymd && diff < 0) diff += 1440;
+                        final dt1 = _toEffDateTimeObj(curEff);
+                        final dt2 = _toEffDateTimeObj(nextEff);
+                        if (dt1 != null && dt2 != null) {
+                          final diff = dt2.difference(dt1).inMinutes;
                           if (diff == 0) {
                             gapStr = ' · ⚠️ 동시(0분)';
                             transitionColor = const Color(0xFFDC2626);
                           } else if (diff > 0) {
                             gapStr = ' · +$diff분';
+                          } else {
+                            gapStr = ' · $diff분';
                           }
                         }
 
@@ -2048,13 +2431,19 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                         } else if (curZone != nextZone) {
                           transitionText = '🚌 구역 이동: $curZone → $nextZone ($nextStand번)$gapStr';
                           transitionColor = const Color(0xFFEA580C);
-                        } else if (curWing != nextWing) {
-                          transitionText = '🚶 $curWing → $nextWing ($curStand → $nextStand번)$gapStr';
-                          if (transitionColor != const Color(0xFFDC2626)) {
-                            transitionColor = const Color(0xFF1D4ED8);
-                          }
                         } else {
-                          transitionText = '$curWing 내 이동 ($curStand → $nextStand번)$gapStr';
+                          final (meters, walkMins) = _estimateWalkDistance(curZone, curNum, nextNum);
+                          final distStr = meters > 0
+                              ? (curZone == '원격' ? ' · 약 ${meters}m' : ' · 약 ${meters}m (도보 $walkMins분)')
+                              : '';
+                          if (curWing != nextWing) {
+                            transitionText = '🚶 $curWing → $nextWing ($curStand → $nextStand번$distStr)$gapStr';
+                            if (transitionColor != const Color(0xFFDC2626)) {
+                              transitionColor = const Color(0xFF1D4ED8);
+                            }
+                          } else {
+                            transitionText = '🚶 $curWing 내 이동 ($curStand → $nextStand번$distStr)$gapStr';
+                          }
                         }
                       }
                     }
@@ -2266,6 +2655,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       onSelected: (_) => setState(() => _timelineStageFilter = value),
     );
   }
+
   // ===== TAB 3: 주기장 (구역별 주기장 나열 + 선택 시 -6h ~ +6h 현황) =====
   int _compareStandNames(String a, String b) {
     final na = int.tryParse(a.replaceAll(RegExp(r'[^0-9]'), '')) ?? 99999;
@@ -2686,10 +3076,10 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               return '${r['편명']}($ioTag ${_fmtDayMon(r)} ${eff.hhmm} ${_getStandZone(r)} ${r['주기장'] ?? '-'})';
             }
             final sortedDone = [..._doneKeys]..sort((a, b) => _compareKeysByDateTime(a, b, idx));
-            final sortedTodo = [..._todoKeys]..sort((a, b) => _compareKeysByDateTime(a, b, idx));
+            // 남은 일은 MY JOB에서 지정한 작업 순서 그대로 복사
             final summary = '[AirPulse MY JOB 현황]\n'
                 '✅ 완료 (${sortedDone.length}편): ${sortedDone.map(fmtJob).join(', ')}\n'
-                '⏳ 남은 일 (${sortedTodo.length}편): ${sortedTodo.map(fmtJob).join(', ')}';
+                '⏳ 남은 일 (${_todoKeys.length}편): ${_todoKeys.map(fmtJob).join(', ')}';
             Clipboard.setData(ClipboardData(text: summary));
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('작업 현황이 클립보드에 복사되었습니다.')));
           },
@@ -2805,30 +3195,52 @@ class _TerminalMiniMapPainter extends CustomPainter {
       _drawLabel(canvas, '북측(짝수) / 남측(홀수)', Offset(w * 0.50, h * 0.06), const Color(0xFF00205B), 9.2);
       _drawLabel(canvas, '동편 (101~115)', Offset(w * 0.84, h * 0.06), const Color(0xFF475569), 9.2);
     } else if (zone == 'T2') {
-      // T2 4단계 확장 실물 H자형 (서편 양날개 208~244 / 중앙 245~257 / 동편 양날개 258~291)
+      // T2 4단계 확장 실물 H자형 (좌측 동편 254~291 / 중앙 248~253 / 우측 서편 208~247)
       final path = Path()
-        ..moveTo(w * 0.16, h * 0.20)
-        ..lineTo(w * 0.24, h * 0.20)
-        ..lineTo(w * 0.24, h * 0.43)
-        ..lineTo(w * 0.76, h * 0.43)
-        ..lineTo(w * 0.76, h * 0.20)
-        ..lineTo(w * 0.84, h * 0.20)
-        ..lineTo(w * 0.84, h * 0.76)
-        ..lineTo(w * 0.76, h * 0.76)
-        ..lineTo(w * 0.76, h * 0.55)
-        ..lineTo(w * 0.60, h * 0.55)
-        ..lineTo(w * 0.58, h * 0.65)
-        ..lineTo(w * 0.42, h * 0.65)
-        ..lineTo(w * 0.40, h * 0.55)
-        ..lineTo(w * 0.24, h * 0.55)
-        ..lineTo(w * 0.24, h * 0.76)
-        ..lineTo(w * 0.16, h * 0.76)
+        // 동편(좌측) 북단 헤드
+        ..moveTo(w * 0.16, h * 0.16)
+        ..lineTo(w * 0.22, h * 0.16)
+        ..lineTo(w * 0.23, h * 0.41)
+        // 중앙 본관 북측
+        ..lineTo(w * 0.77, h * 0.41)
+        // 서편(우측) 북단 헤드
+        ..lineTo(w * 0.78, h * 0.16)
+        ..lineTo(w * 0.84, h * 0.16)
+        ..lineTo(w * 0.85, h * 0.78)
+        // 서편(우측) 남단 원형 헤드
+        ..lineTo(w * 0.86, h * 0.85)
+        ..lineTo(w * 0.80, h * 0.87)
+        ..lineTo(w * 0.74, h * 0.83)
+        ..lineTo(w * 0.77, h * 0.74)
+        ..lineTo(w * 0.77, h * 0.54)
+        // 중앙 본관 남측 (출국장/랜드사이드 돌출부 포함)
+        ..lineTo(w * 0.62, h * 0.54)
+        ..lineTo(w * 0.59, h * 0.60)
+        ..lineTo(w * 0.41, h * 0.60)
+        ..lineTo(w * 0.38, h * 0.54)
+        ..lineTo(w * 0.23, h * 0.54)
+        ..lineTo(w * 0.23, h * 0.74)
+        // 동편(좌측) 남단 원형 헤드
+        ..lineTo(w * 0.26, h * 0.83)
+        ..lineTo(w * 0.20, h * 0.87)
+        ..lineTo(w * 0.14, h * 0.85)
+        ..lineTo(w * 0.15, h * 0.78)
         ..close();
       canvas.drawPath(path, bldPaint);
       canvas.drawPath(path, linePaint);
-      _drawLabel(canvas, '서편 (208~244)', Offset(w * 0.20, h * 0.05), const Color(0xFF475569), 9.2);
-      _drawLabel(canvas, '중앙 (245~257)', Offset(w * 0.50, h * 0.05), const Color(0xFF475569), 9.2);
-      _drawLabel(canvas, '동편 (258~291)', Offset(w * 0.80, h * 0.05), const Color(0xFF475569), 9.2);
+
+      // 중앙 내부 복도 보조선
+      final spineGuide = Paint()
+        ..color = const Color(0x7394A3B8)
+        ..strokeWidth = 1.0
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(Offset(w * 0.19, h * 0.19), Offset(w * 0.19, h * 0.82), spineGuide);
+      canvas.drawLine(Offset(w * 0.81, h * 0.19), Offset(w * 0.81, h * 0.82), spineGuide);
+      canvas.drawLine(Offset(w * 0.19, h * 0.455), Offset(w * 0.81, h * 0.455), spineGuide);
+
+      _drawLabel(canvas, '동편 (254~291)', Offset(w * 0.20, h * 0.04), const Color(0xFF475569), 9.2);
+      _drawLabel(canvas, '중앙 (248~253)', Offset(w * 0.50, h * 0.04), const Color(0xFF475569), 9.2);
+      _drawLabel(canvas, '서편 (208~247)', Offset(w * 0.80, h * 0.04), const Color(0xFF475569), 9.2);
     } else if (zone == '원격') {
       final r1 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.08, h * 0.28, w * 0.38, h * 0.46), const Radius.circular(6));
       final r2 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.54, h * 0.28, w * 0.38, h * 0.46), const Radius.circular(6));
@@ -2858,13 +3270,21 @@ class _TerminalMiniMapPainter extends CustomPainter {
 
     final routePaint = Paint()
       ..color = const Color(0xFF2563EB)
-      ..strokeWidth = 2.0
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
       ..style = PaintingStyle.stroke;
 
+    // 건물 내부 복도를 따라 꺾여서 그려지는 경로선
     for (int i = 0; i < pins.length - 1; i++) {
-      final p1 = Offset(w * pins[i].xRatio, h * pins[i].yRatio);
-      final p2 = Offset(w * pins[i + 1].xRatio, h * pins[i + 1].yRatio);
-      canvas.drawLine(p1, p2, routePaint);
+      final p1 = Offset(pins[i].xRatio, pins[i].yRatio);
+      final p2 = Offset(pins[i + 1].xRatio, pins[i + 1].yRatio);
+      final waypoints = _MainHomeScreenState._corridorWaypoints(zone, p1, p2);
+      final routePath = Path()..moveTo(w * waypoints.first.dx, h * waypoints.first.dy);
+      for (int j = 1; j < waypoints.length; j++) {
+        routePath.lineTo(w * waypoints[j].dx, h * waypoints[j].dy);
+      }
+      canvas.drawPath(routePath, routePaint);
     }
 
     for (final p in pins) {
@@ -2872,12 +3292,30 @@ class _TerminalMiniMapPainter extends CustomPainter {
       final cy = h * p.yRatio;
       final center = Offset(cx, cy);
 
-      canvas.drawCircle(center, 11.5, Paint()..color = Colors.white);
-      canvas.drawCircle(center, 10.0, Paint()..color = p.color);
-      _drawLabel(canvas, '${p.order}', center, Colors.white, 10.0, bold: true, centerY: true);
+      canvas.drawCircle(center, 10.5, Paint()..color = Colors.white);
+      canvas.drawCircle(center, 9.0, Paint()..color = p.color);
+      _drawLabel(canvas, '${p.order}', center, Colors.white, 9.5, bold: true, centerY: true);
 
-      final labelY = p.yRatio > 0.66 ? math.max(10.0, cy - 15.0) : math.min(h - 9.0, cy + 15.5);
-      _drawLabel(canvas, p.stand, Offset(cx, labelY), const Color(0xFF0F172A), 9.0, bold: true, centerY: true);
+      // 핀 번호(주기장) 라벨이 인접 핀과 겹치지 않도록 좌·우·상·하 스마트 배치
+      Offset labelPos;
+      if (zone == 'T2') {
+        if (p.xRatio <= 0.17) {
+          labelPos = Offset(math.max(14.0, cx - 20.0), cy);
+        } else if (p.xRatio >= 0.83) {
+          labelPos = Offset(math.min(w - 14.0, cx + 20.0), cy);
+        } else if (p.xRatio <= 0.28) {
+          labelPos = Offset(cx + 19.0, cy);
+        } else if (p.xRatio >= 0.72) {
+          labelPos = Offset(cx - 19.0, cy);
+        } else {
+          final labelY = p.yRatio > 0.66 ? math.max(10.0, cy - 14.5) : math.min(h - 9.0, cy + 14.5);
+          labelPos = Offset(cx, labelY);
+        }
+      } else {
+        final labelY = p.yRatio > 0.66 ? math.max(10.0, cy - 15.0) : math.min(h - 9.0, cy + 15.5);
+        labelPos = Offset(cx, labelY);
+      }
+      _drawLabel(canvas, p.stand, labelPos, const Color(0xFF0F172A), 8.8, bold: true, centerY: true);
     }
   }
 
