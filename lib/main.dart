@@ -2,13 +2,19 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:in_app_update/in_app_update.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_picker/file_picker.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  // 비트맵/이미지 메모리 캐시 상한 최적화 (저사양 단말 메모리 과다 점유 방지)
+  PaintingBinding.instance.imageCache.maximumSize = 100;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 32 << 20; // 32 MB
   runApp(const AirPulseApp());
 }
 
@@ -57,6 +63,22 @@ class _PinPoint {
     this.rawY,
     this.color,
   );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _PinPoint &&
+          order == other.order &&
+          stand == other.stand &&
+          xRatio == other.xRatio &&
+          yRatio == other.yRatio &&
+          rawX == other.rawX &&
+          rawY == other.rawY &&
+          color == other.color;
+
+  @override
+  int get hashCode =>
+      Object.hash(order, stand, xRatio, yRatio, rawX, rawY, color);
 }
 
 class MainHomeScreen extends StatefulWidget {
@@ -66,9 +88,12 @@ class MainHomeScreen extends StatefulWidget {
   State<MainHomeScreen> createState() => _MainHomeScreenState();
 }
 
-class _MainHomeScreenState extends State<MainHomeScreen> {
+class _MainHomeScreenState extends State<MainHomeScreen>
+    with WidgetsBindingObserver {
   static const String dbUrl =
       'https://storage.googleapis.com/airpulse-icn-data-2026/flight_db.json';
+  static const String _appVersionName = '1.0.9';
+  static const int _appBuildNumber = 10; // pubspec.yaml의 +10과 일치
 
   int _tabIndex = 0;
   bool _loading = true;
@@ -98,21 +123,266 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _fixedAlCtrl = TextEditingController();
 
+  // Google Play 인앱 업데이트 상태
+  int? _remoteMinBuild;
+  bool _updateCheckStarted = false;
+  bool _forcedByRemoteTriggered = false;
+  bool _flexibleDownloaded = false;
+  bool _updateInProgress = false;
+  StreamSubscription<InstallStatus>? _installStatusSub;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _setDefault6Hours();
     _loadPrefs();
     _fetchData();
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _fetchData(silent: true));
+    _timer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _fetchData(silent: true),
+    );
+    _initInAppUpdateListener();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkForInAppUpdate();
+    });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _installStatusSub?.cancel();
     _timer?.cancel();
     _searchCtrl.dispose();
     _fixedAlCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _resumePendingUpdateIfNeeded();
+    } else if (state == AppLifecycleState.paused) {
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    }
+  }
+
+  // ===== Google Play 공식 인앱 업데이트 (Flexible / Immediate) =====
+  void _initInAppUpdateListener() {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      _installStatusSub = InAppUpdate.installUpdateListener.listen(
+        (status) {
+          if (status == InstallStatus.downloaded) {
+            if (mounted) {
+              setState(() {
+                _flexibleDownloaded = true;
+                _updateInProgress = false;
+              });
+              _showCompleteFlexibleUpdateSnack();
+            }
+          } else if (status == InstallStatus.installed ||
+              status == InstallStatus.canceled ||
+              status == InstallStatus.failed) {
+            _updateInProgress = false;
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // 비-Play 환경 / 에뮬레이터 예외 무시
+    }
+  }
+
+  Future<void> _resumePendingUpdateIfNeeded() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final info = await InAppUpdate.checkForUpdate();
+      if (info.installStatus == InstallStatus.downloaded) {
+        if (mounted) {
+          setState(() => _flexibleDownloaded = true);
+          _showCompleteFlexibleUpdateSnack();
+        }
+      } else if (info.updateAvailability ==
+          UpdateAvailability.developerTriggeredUpdateInProgress) {
+        _updateInProgress = true;
+        await InAppUpdate.performImmediateUpdate();
+        _updateInProgress = false;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _checkForInAppUpdate({bool manual = false}) async {
+    if (kIsWeb || !Platform.isAndroid) {
+      if (manual && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Google Play 인앱 업데이트는 Android 기기에서만 지원됩니다.'),
+          ),
+        );
+      }
+      return;
+    }
+    if (!manual && _updateCheckStarted) return;
+    if (_updateInProgress) return;
+    _updateCheckStarted = true;
+
+    try {
+      final info = await InAppUpdate.checkForUpdate();
+
+      if (info.installStatus == InstallStatus.downloaded) {
+        if (mounted) {
+          setState(() => _flexibleDownloaded = true);
+          _showCompleteFlexibleUpdateSnack();
+        }
+        return;
+      }
+
+      if (info.updateAvailability ==
+          UpdateAvailability.developerTriggeredUpdateInProgress) {
+        _updateInProgress = true;
+        await InAppUpdate.performImmediateUpdate();
+        _updateInProgress = false;
+        return;
+      }
+
+      if (info.updateAvailability != UpdateAvailability.updateAvailable) {
+        if (manual && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('현재 최신 버전($_appVersionName)을 사용 중입니다.'),
+            ),
+          );
+        }
+        return;
+      }
+
+      // 중요 업데이트(Immediate) 조건:
+      // 1) Play 스토어 우선순위(updatePriority) >= 4
+      // 2) flight_db.json의 min_build(또는 force_update_below) > 현재 빌드
+      // 3) 업데이트 출시 후 7일 이상 미적용(stalenessDays >= 7)
+      final forceByRemote =
+          _remoteMinBuild != null && _appBuildNumber < _remoteMinBuild!;
+      final highPriority = info.updatePriority >= 4;
+      final staleTooLong = (info.clientVersionStalenessDays ?? 0) >= 7;
+      final shouldImmediate =
+          info.immediateUpdateAllowed &&
+          (highPriority || forceByRemote || staleTooLong);
+
+      if (shouldImmediate) {
+        _updateInProgress = true;
+        final res = await InAppUpdate.performImmediateUpdate();
+        _updateInProgress = false;
+        if (res == AppUpdateResult.userDeniedUpdate &&
+            forceByRemote &&
+            mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('원활한 현장 데이터 연동을 위해 최신 버전 업데이트가 필요합니다.'),
+            ),
+          );
+        }
+        return;
+      }
+
+      if (info.flexibleUpdateAllowed) {
+        if (!mounted) return;
+        final startNow = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('새 버전 업데이트 안내'),
+            content: const Text(
+              'Google Play 스토어에 AirPulse 새 버전이 있습니다.\n'
+              '앱을 사용하면서 바로 백그라운드 업데이트를 진행할까요?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('나중에'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF00205B),
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('업데이트'),
+              ),
+            ],
+          ),
+        );
+
+        if (startNow == true) {
+          _updateInProgress = true;
+          final res = await InAppUpdate.startFlexibleUpdate();
+          _updateInProgress = false;
+          if (res == AppUpdateResult.success && mounted) {
+            setState(() => _flexibleDownloaded = true);
+            _showCompleteFlexibleUpdateSnack();
+          }
+        }
+      } else if (info.immediateUpdateAllowed) {
+        _updateInProgress = true;
+        await InAppUpdate.performImmediateUpdate();
+        _updateInProgress = false;
+      }
+    } catch (_) {
+      _updateInProgress = false;
+      if (manual && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Google Play 스토어에서 설치된 앱에서만 업데이트 확인이 가능합니다.'),
+          ),
+        );
+      }
+    }
+  }
+
+  void _showCompleteFlexibleUpdateSnack() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 15),
+        content: const Text('새 버전 다운로드가 완료되었습니다. 재시작하여 적용할까요?'),
+        action: SnackBarAction(
+          label: '재시작',
+          textColor: Colors.amberAccent,
+          onPressed: () async {
+            try {
+              await InAppUpdate.completeFlexibleUpdate();
+            } catch (_) {}
+          },
+        ),
+      ),
+    );
+  }
+
+  // 비트맵/이미지 다운샘플링 공통 헬퍼 (추후 이미지 위젯 추가 시 2~3배 디코딩 메모리 절감)
+  static ImageProvider downsampledAssetImage(
+    String assetPath,
+    BuildContext context, {
+    required double logicalWidth,
+    double? logicalHeight,
+  }) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cacheW = math.max(1, (logicalWidth * dpr).round());
+    final cacheH = logicalHeight == null
+        ? null
+        : math.max(1, (logicalHeight * dpr).round());
+    return ResizeImage(
+      AssetImage(assetPath),
+      width: cacheW,
+      height: cacheH,
+      policy: ResizeImagePolicy.fit,
+    );
   }
 
   void _setDefault6Hours() {
@@ -267,12 +537,14 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     final n = int.tryParse(digits) ?? 0;
     if (n == 0) return zone;
     if (zone == 'T1') {
-      if (n <= 20) return 'T1 동편';
-      if (n <= 30) return 'T1 중앙';
+      if (n <= 11) return 'T1 동편';
+      if (n <= 24) return 'T1 동편 핑거';
+      if (n <= 29) return 'T1 중앙';
+      if (n <= 40) return 'T1 서편 핑거';
       return 'T1 서편';
     }
     if (zone == '탑승동') {
-      if (n <= 115) return '탑승동 동편';
+      if (n <= 114) return '탑승동 동편';
       if (n <= 120) return '탑승동 중앙';
       return '탑승동 서편';
     }
@@ -286,7 +558,8 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       return n < 500 ? '원격 300' : '원격 500';
     }
     if (zone == '화물') {
-      return n <= 630 ? '화물 동편' : '화물 서편';
+      // Cargo Apron 1: 601~616, 621~636 / Cargo Apron 2: 641~655, 671~683
+      return n <= 636 ? '화물 1지구(동)' : '화물 2지구(서)';
     }
     return zone;
   }
@@ -464,15 +737,30 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         final List rawList = data['records'] ?? [];
         final parsed = rawList.map((e) => Map<String, dynamic>.from(e)).toList();
         parsed.sort((a, b) => _getEffectiveDateTime(a).sortKey.compareTo(_getEffectiveDateTime(b).sortKey));
+
+        final minBuildRaw = data['min_build'] ?? data['force_update_below'];
+        final parsedMinBuild = minBuildRaw is int
+            ? minBuildRaw
+            : int.tryParse((minBuildRaw ?? '').toString());
+
+        if (!mounted) return;
         setState(() {
           _allRecords = parsed;
           final parts = (data['updated_at'] ?? '-').toString().split(' ');
           _updatedAt = _fmtHHMM(parts.isNotEmpty ? parts.last : '-');
+          _remoteMinBuild = parsedMinBuild;
           _loading = false;
         });
+
+        if (parsedMinBuild != null &&
+            _appBuildNumber < parsedMinBuild &&
+            !_forcedByRemoteTriggered) {
+          _forcedByRemoteTriggered = true;
+          _checkForInAppUpdate(manual: true);
+        }
       }
     } catch (_) {
-      if (!silent) setState(() => _loading = false);
+      if (!silent && mounted) setState(() => _loading = false);
     }
   }
 
@@ -1416,7 +1704,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       return r == null || _getStandZone(r) == _jobTermFilter;
     }
 
-    // 해야 할 일: 사용자가 정한 _todoKeys 순서 그대로 유지
     final todos = _todoKeys.where(matchTerm).toList();
     final dones = _doneKeys.where(matchTerm).toList()
       ..sort((a, b) => _compareKeysByDateTime(a, b, idx));
@@ -1556,7 +1843,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               onTap: r != null
                   ? () => _showFlightDetailSheet(r)
                   : () => _confirmDeleteJobItem(k, flt, isTodo),
-              // 방법 A: 해야 할 일은 길게 누르기를 드래그 순서 변경 전용으로 사용하고, 완료한 일은 길게 누르기 삭제 유지
               onLongPress: isTodo ? null : () => _confirmDeleteJobItem(k, flt, false),
               child: Padding(
                 padding: const EdgeInsets.all(8),
@@ -1875,31 +2161,117 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   // 실제 인천공항 구역별 게이트 정규화 좌표 (0.0~1.0)
   Offset _standPinPos(String zone, int n) {
     if (zone == 'T1') {
+      // 실제 인천공항 T1 배치(스크린샷 기준):
+      // 우측 동편 날개(1~11) · 우상단 동편 핑거(12~24) · 중앙 아크(25~29) · 좌상단 서편 핑거(30~40) · 좌측 서편 날개(41~50)
       final c = n.clamp(1, 50);
-      if (c <= 20) {
-        final t = (c - 1) / 19.0;
-        return Offset(0.90 - t * 0.23, 0.72 - t * 0.33);
-      }
-      if (c <= 30) {
-        final t = (c - 21) / 9.0;
-        return Offset(0.64 - t * 0.28, 0.37);
-      }
-      final t = (c - 31) / 19.0;
-      return Offset(0.33 - t * 0.23, 0.39 + t * 0.33);
+      const t1Pins = <int, Offset>{
+        // 동편 날개 (1~11)
+        1: Offset(0.790, 0.715),
+        2: Offset(0.815, 0.745),
+        3: Offset(0.840, 0.775),
+        4: Offset(0.865, 0.805),
+        5: Offset(0.880, 0.830),
+        6: Offset(0.895, 0.855),
+        7: Offset(0.908, 0.830),
+        8: Offset(0.915, 0.798),
+        9: Offset(0.868, 0.745),
+        10: Offset(0.835, 0.695),
+        11: Offset(0.792, 0.640),
+        // 동편 핑거 외곽(12~19) → 헤드/내곽(20~24)
+        12: Offset(0.752, 0.480),
+        13: Offset(0.764, 0.438),
+        14: Offset(0.774, 0.395),
+        15: Offset(0.786, 0.350),
+        16: Offset(0.805, 0.282),
+        17: Offset(0.816, 0.232),
+        18: Offset(0.814, 0.192),
+        19: Offset(0.796, 0.156),
+        20: Offset(0.772, 0.154),
+        21: Offset(0.752, 0.184),
+        22: Offset(0.742, 0.238),
+        23: Offset(0.728, 0.315),
+        24: Offset(0.708, 0.405),
+        // 중앙 아크 (25~29, 우→좌)
+        25: Offset(0.675, 0.512),
+        26: Offset(0.590, 0.494),
+        27: Offset(0.500, 0.484),
+        28: Offset(0.410, 0.494),
+        29: Offset(0.325, 0.512),
+        // 서편 핑거 내곽(30,32,33,34) → 헤드/외곽(35,36,38,39,37,31,40)
+        30: Offset(0.295, 0.445),
+        31: Offset(0.224, 0.415),
+        32: Offset(0.275, 0.355),
+        33: Offset(0.258, 0.265),
+        34: Offset(0.248, 0.184),
+        35: Offset(0.225, 0.154),
+        36: Offset(0.200, 0.158),
+        37: Offset(0.206, 0.335),
+        38: Offset(0.184, 0.205),
+        39: Offset(0.194, 0.260),
+        40: Offset(0.246, 0.482),
+        // 서편 날개 (41~50)
+        41: Offset(0.228, 0.595),
+        42: Offset(0.208, 0.640),
+        43: Offset(0.165, 0.695),
+        44: Offset(0.145, 0.725),
+        45: Offset(0.125, 0.750),
+        46: Offset(0.105, 0.775),
+        47: Offset(0.085, 0.802),
+        48: Offset(0.095, 0.832),
+        49: Offset(0.108, 0.858),
+        50: Offset(0.150, 0.822),
+      };
+      return t1Pins[c] ?? const Offset(0.50, 0.50);
     }
+
     if (zone == '탑승동') {
+      // 실제 인천공항 탑승동(스크린샷 기준):
+      // 우측 끝 101 / 동편 북측 짝수(102~114)·남측 홀수(103~113) / 중앙 홀(115~120) / 서편 북측 짝수(122~130)·남측 홀수(121~131) / 좌측 끝 132
       final c = n.clamp(101, 132);
-      final pair = (c - 101) ~/ 2;
-      final x = 0.89 - (pair / 15.0) * 0.78;
-      final y = (c % 2 == 0) ? 0.33 : 0.65;
-      return Offset(x, y);
+      const concoursePins = <int, Offset>{
+        101: Offset(0.920, 0.490),
+        102: Offset(0.875, 0.320),
+        103: Offset(0.835, 0.660),
+        104: Offset(0.835, 0.320),
+        105: Offset(0.790, 0.660),
+        106: Offset(0.790, 0.320),
+        107: Offset(0.745, 0.660),
+        108: Offset(0.745, 0.320),
+        109: Offset(0.700, 0.660),
+        110: Offset(0.700, 0.320),
+        111: Offset(0.655, 0.660),
+        112: Offset(0.655, 0.320),
+        113: Offset(0.610, 0.660),
+        114: Offset(0.610, 0.320),
+        // 중앙 홀 인근
+        115: Offset(0.545, 0.680),
+        116: Offset(0.545, 0.300),
+        117: Offset(0.500, 0.680),
+        118: Offset(0.500, 0.300),
+        119: Offset(0.455, 0.680),
+        120: Offset(0.455, 0.300),
+        // 서편
+        121: Offset(0.390, 0.660),
+        122: Offset(0.390, 0.320),
+        123: Offset(0.335, 0.660),
+        124: Offset(0.335, 0.320),
+        125: Offset(0.280, 0.660),
+        126: Offset(0.280, 0.320),
+        127: Offset(0.225, 0.660),
+        128: Offset(0.225, 0.320),
+        129: Offset(0.170, 0.660),
+        130: Offset(0.170, 0.320),
+        131: Offset(0.125, 0.640),
+        132: Offset(0.080, 0.490),
+      };
+      return concoursePins[c] ?? const Offset(0.50, 0.49);
     }
+
     if (zone == 'T2') {
       // 실제 인천공항 T2 지도(4단계 확장 208~291) 기준 H자 외곽 루프 배치:
       // 우측 서편 하단(208~231) → 우측 서편 상단(232~247) → 중앙(248~253) → 좌측 동편 상단(254~269) → 좌측 동편 하단(270~291)
       final c = n.clamp(208, 291);
 
-      // 1) 서편 남단 원형 헤드 (208~217, 반시계: 내측→바닥→외측)
       const westSouthHead = <int, Offset>{
         208: Offset(0.730, 0.790),
         209: Offset(0.745, 0.825),
@@ -1914,7 +2286,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       };
       if (westSouthHead.containsKey(c)) return westSouthHead[c]!;
 
-      // 2) 서편 하단 직선 윙 (218~224 아래→위, 225 내측, 226~231 교차부 위로 연결)
       if (c >= 218 && c <= 224) {
         final t = (c - 218) / 6.0;
         return Offset(0.860, 0.740 - t * 0.160);
@@ -1925,13 +2296,11 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         return Offset(0.860, 0.540 - t * 0.080);
       }
 
-      // 3) 서편 상단 직선 윙 외곽 (232~237 아래→위)
       if (c >= 232 && c <= 237) {
         final t = (c - 232) / 5.0;
         return Offset(0.860, 0.410 - t * 0.170);
       }
 
-      // 4) 서편 북단 원형 헤드 (238~241 반시계)
       const westNorthHead = <int, Offset>{
         238: Offset(0.855, 0.180),
         239: Offset(0.835, 0.150),
@@ -1940,25 +2309,21 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       };
       if (westNorthHead.containsKey(c)) return westNorthHead[c]!;
 
-      // 5) 서편 상단 윙 내곽 (242~247 위→아래)
       if (c >= 242 && c <= 247) {
         final t = (c - 242) / 5.0;
         return Offset(0.760, 0.210 + t * 0.190);
       }
 
-      // 6) 중앙 북측 본관 라인 (248~253 우→좌)
       if (c >= 248 && c <= 253) {
         final t = (c - 248) / 5.0;
         return Offset(0.700 - t * 0.400, 0.430);
       }
 
-      // 7) 동편 상단 윙 내곽 (254~257 아래→위)
       if (c >= 254 && c <= 257) {
         final t = (c - 254) / 3.0;
         return Offset(0.240, 0.400 - t * 0.170);
       }
 
-      // 8) 동편 북단 원형 헤드 (258~264 반시계)
       const eastNorthHead = <int, Offset>{
         258: Offset(0.240, 0.190),
         259: Offset(0.225, 0.160),
@@ -1970,13 +2335,11 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       };
       if (eastNorthHead.containsKey(c)) return eastNorthHead[c]!;
 
-      // 9) 동편 상단 직선 윙 외곽 (265~269 위→아래)
       if (c >= 265 && c <= 269) {
         final t = (c - 265) / 4.0;
         return Offset(0.140, 0.270 + t * 0.200);
       }
 
-      // 10) 동편 하단 직선 윙 (270~272, 273 내측, 274~281 위→아래)
       if (c >= 270 && c <= 272) {
         return Offset(0.140, 0.490 + (c - 270) * 0.015);
       }
@@ -1986,7 +2349,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         return Offset(0.140, 0.550 + t * 0.200);
       }
 
-      // 11) 동편 남단 원형 헤드 (282~291 반시계: 외측→바닥→내측)
       const eastSouthHead = <int, Offset>{
         282: Offset(0.140, 0.785),
         283: Offset(0.145, 0.825),
@@ -2001,6 +2363,7 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       };
       return eastSouthHead[c] ?? const Offset(0.190, 0.820);
     }
+
     if (zone == '원격') {
       if (n < 500) {
         final c = n.clamp(301, 376);
@@ -2019,19 +2382,31 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       final t = (c - 530) / 28.0;
       return Offset(0.56 + t * 0.32, 0.64);
     }
+
     if (zone == '화물') {
-      final c = n.clamp(601, 670);
-      if (c <= 630) {
-        final t = (c - 601) / 29.0;
-        return Offset(0.88 - t * 0.35, 0.48);
+      // RKSI AIP 공식 화물 계류장(Cargo Apron 1 & 2) 실제 배치:
+      // 좌상단 화물 2지구(Apron 2): 북측 671~683, 남측 641~655
+      // 우하단 화물 1지구(Apron 1): 북측 621~636, 남측 601~616
+      final c = n.clamp(601, 699);
+      if (c <= 620) {
+        final t = ((c - 601) / 15.0).clamp(0.0, 1.0);
+        return Offset(0.55 + t * 0.35, 0.75);
       }
-      final t = (c - 631) / 39.0;
-      return Offset(0.46 - t * 0.34, 0.48);
+      if (c <= 639) {
+        final t = ((c - 621) / 15.0).clamp(0.0, 1.0);
+        return Offset(0.55 + t * 0.35, 0.50);
+      }
+      if (c <= 665) {
+        final t = ((c - 641) / 14.0).clamp(0.0, 1.0);
+        return Offset(0.10 + t * 0.35, 0.47);
+      }
+      final t = ((c - 671) / 12.0).clamp(0.0, 1.0);
+      return Offset(0.10 + t * 0.35, 0.22);
     }
     return const Offset(0.50, 0.50);
   }
 
-  // 건물 내부 복도를 따라 꺾이는 웨이포인트 생성 (H자·갈매기형 허공 직선 횡단 방지)
+  // 건물 내부 복도·유도로를 따라 꺾이는 웨이포인트 생성 (허공/활주로 직선 횡단 방지)
   static List<Offset> _corridorWaypoints(String zone, Offset p1, Offset p2) {
     if (zone == 'T2') {
       String side(Offset p) {
@@ -2058,7 +2433,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         ];
       }
 
-      // 서로 다른 구역 (서편 ↔ 중앙 ↔ 동편)
       final pts = <Offset>[p1];
       if (s1 == 'W') {
         final nearJunction = p1.dx <= 0.765 && p1.dy >= 0.38 && p1.dy <= 0.48;
@@ -2104,29 +2478,99 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     }
 
     if (zone == 'T1') {
-      String wing(Offset p) {
-        if (p.dx <= 0.34) return 'W';
-        if (p.dx >= 0.66) return 'E';
+      // T1 실물 5개 구역: 서편날개(WW), 서편핑거(WP), 중앙(C), 동편핑거(EP), 동편날개(EW)
+      String part(Offset p) {
+        if (p.dx <= 0.315 && p.dy < 0.505) return 'WP';
+        if (p.dx <= 0.315) return 'WW';
+        if (p.dx >= 0.685 && p.dy < 0.505) return 'EP';
+        if (p.dx >= 0.685) return 'EW';
         return 'C';
       }
 
-      final w1 = wing(p1);
-      final w2 = wing(p2);
-      if (w1 == w2) return [p1, p2];
-      final pts = <Offset>[p1];
-      if (w1 == 'W' && w2 == 'E') {
-        pts.add(const Offset(0.34, 0.40));
-        pts.add(const Offset(0.66, 0.40));
-      } else if (w1 == 'E' && w2 == 'W') {
-        pts.add(const Offset(0.66, 0.40));
-        pts.add(const Offset(0.34, 0.40));
-      } else if (w1 == 'W' || w2 == 'W') {
-        pts.add(const Offset(0.34, 0.40));
-      } else {
-        pts.add(const Offset(0.66, 0.40));
+      final r1 = part(p1);
+      final r2 = part(p2);
+      if (r1 == r2) return [p1, p2];
+
+      const westHub = Offset(0.275, 0.545);
+      const centerHub = Offset(0.500, 0.530);
+      const eastHub = Offset(0.725, 0.545);
+
+      Offset projectPierSpine(Offset p, bool isWest) {
+        // 핑거 중심축(서편 0.225,0.195 -> 0.275,0.545 / 동편 0.775,0.195 -> 0.725,0.545)
+        final t = ((p.dy - 0.195) / 0.350).clamp(0.0, 1.0);
+        return isWest
+            ? Offset(0.225 + t * 0.050, 0.195 + t * 0.350)
+            : Offset(0.775 - t * 0.050, 0.195 + t * 0.350);
       }
+
+      final pts = <Offset>[p1];
+      if (r1 == 'WP') {
+        pts.add(projectPierSpine(p1, true));
+        pts.add(westHub);
+      } else if (r1 == 'WW') {
+        pts.add(westHub);
+      } else if (r1 == 'EP') {
+        pts.add(projectPierSpine(p1, false));
+        pts.add(eastHub);
+      } else if (r1 == 'EW') {
+        pts.add(eastHub);
+      } else {
+        pts.add(Offset(p1.dx, 0.530));
+      }
+
+      final leftSide1 = r1 == 'WP' || r1 == 'WW';
+      final leftSide2 = r2 == 'WP' || r2 == 'WW';
+      final rightSide1 = r1 == 'EP' || r1 == 'EW';
+      final rightSide2 = r2 == 'EP' || r2 == 'EW';
+
+      if ((leftSide1 && rightSide2) || (rightSide1 && leftSide2)) {
+        pts.add(centerHub);
+      }
+
+      if (r2 == 'WP') {
+        pts.add(westHub);
+        pts.add(projectPierSpine(p2, true));
+      } else if (r2 == 'WW') {
+        pts.add(westHub);
+      } else if (r2 == 'EP') {
+        pts.add(eastHub);
+        pts.add(projectPierSpine(p2, false));
+      } else if (r2 == 'EW') {
+        pts.add(eastHub);
+      } else {
+        pts.add(Offset(p2.dx, 0.530));
+      }
+
       pts.add(p2);
       return pts;
+    }
+
+    if (zone == '탑승동') {
+      const midY = 0.490;
+      if ((p1.dy - p2.dy).abs() > 0.12 || (p1.dx - p2.dx).abs() > 0.15) {
+        return [p1, Offset(p1.dx, midY), Offset(p2.dx, midY), p2];
+      }
+      return [p1, p2];
+    }
+
+    if (zone == '화물') {
+      final isApron2A = p1.dx < 0.50;
+      final isApron2B = p2.dx < 0.50;
+      final ySpine1 = isApron2A ? 0.345 : 0.625;
+      final ySpine2 = isApron2B ? 0.345 : 0.625;
+
+      if (isApron2A == isApron2B) {
+        if ((p1.dy - p2.dy).abs() < 0.08) return [p1, p2];
+        return [p1, Offset(p1.dx, ySpine1), Offset(p2.dx, ySpine1), p2];
+      }
+      return [
+        p1,
+        Offset(p1.dx, ySpine1),
+        Offset(0.50, ySpine1),
+        Offset(0.50, ySpine2),
+        Offset(p2.dx, ySpine2),
+        p2,
+      ];
     }
 
     return [p1, p2];
@@ -2143,18 +2587,19 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     double scaleX = 1000.0;
     double scaleY = 1000.0;
     if (zone == 'T2') {
-      // T2 4단계: 동서 복도 윙간 폭(~780m / 0.62 = 1260), 남북 윙 끝~끝(~920m / 0.73 = 1260)
       scaleX = 1260.0;
       scaleY = 1260.0;
     } else if (zone == 'T1') {
-      scaleX = 1180.0;
-      scaleY = 900.0;
+      // T1 실물 폭 약 1,060m(0.085~0.915 = 0.83), 남북 깊이 약 735m(0.155~0.855 = 0.70)
+      scaleX = 1280.0;
+      scaleY = 1050.0;
     } else if (zone == '탑승동') {
-      scaleX = 1120.0;
-      scaleY = 180.0;
+      scaleX = 1080.0;
+      scaleY = 220.0;
     } else if (zone == '화물') {
-      scaleX = 1200.0;
-      scaleY = 400.0;
+      // 화물 1+2지구 총 폭 약 1,450m, 깊이 약 700m
+      scaleX = 1650.0;
+      scaleY = 850.0;
     } else if (zone == '원격') {
       scaleX = 1400.0;
       scaleY = 800.0;
@@ -2195,8 +2640,10 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         if ((prev.xRatio - xr).abs() < 0.035 && (prev.yRatio - yr).abs() < 0.055) {
           if (mapZone == 'T2' && (xr <= 0.25 || xr >= 0.75)) {
             yr = (yr + (prev.yRatio < 0.50 ? 0.055 : -0.055)).clamp(0.14, 0.88);
+          } else if (mapZone == '화물') {
+            xr = (xr + (prev.xRatio < 0.50 ? 0.032 : -0.032)).clamp(0.08, 0.92);
           } else {
-            yr = (yr + (prev.yRatio < 0.52 ? 0.09 : -0.09)).clamp(0.16, 0.84);
+            yr = (yr + (prev.yRatio < 0.52 ? 0.08 : -0.08)).clamp(0.14, 0.86);
           }
         }
       }
@@ -2208,7 +2655,12 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
         ? '이 구역에 배정된 주기장이 없습니다.'
         : pins.map((p) => '${p.order}) ${p.stand}번').join('  →  ');
 
-    final double mapHeight = mapZone == 'T2' ? 190.0 : 132.0;
+    final double mapHeight = switch (mapZone) {
+      'T2' => 195.0,
+      'T1' => 190.0,
+      '화물' => 170.0,
+      _ => 136.0,
+    };
 
     return Container(
       margin: const EdgeInsets.fromLTRB(10, 6, 10, 4),
@@ -2267,7 +2719,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
       }
     }
 
-    // MY JOB에서 사용자가 지정한 _todoKeys 순서 그대로 반영
     final zoneFiltered = _todoKeys.where((k) {
       if (_jobTermFilter == '전체') return true;
       final r = _findRecordForKey(k, idx);
@@ -2434,15 +2885,18 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                         } else {
                           final (meters, walkMins) = _estimateWalkDistance(curZone, curNum, nextNum);
                           final distStr = meters > 0
-                              ? (curZone == '원격' ? ' · 약 ${meters}m' : ' · 약 ${meters}m (도보 $walkMins분)')
+                              ? ((curZone == '원격' || curZone == '화물')
+                                  ? ' · 약 ${meters}m'
+                                  : ' · 약 ${meters}m (도보 $walkMins분)')
                               : '';
+                          final moveIcon = (curZone == '원격' || curZone == '화물') ? '🚐' : '🚶';
                           if (curWing != nextWing) {
-                            transitionText = '🚶 $curWing → $nextWing ($curStand → $nextStand번$distStr)$gapStr';
+                            transitionText = '$moveIcon $curWing → $nextWing ($curStand → $nextStand번$distStr)$gapStr';
                             if (transitionColor != const Color(0xFFDC2626)) {
                               transitionColor = const Color(0xFF1D4ED8);
                             }
                           } else {
-                            transitionText = '🚶 $curWing 내 이동 ($curStand → $nextStand번$distStr)$gapStr';
+                            transitionText = '$moveIcon $curWing 내 이동 ($curStand → $nextStand번$distStr)$gapStr';
                           }
                         }
                       }
@@ -3076,7 +3530,6 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               return '${r['편명']}($ioTag ${_fmtDayMon(r)} ${eff.hhmm} ${_getStandZone(r)} ${r['주기장'] ?? '-'})';
             }
             final sortedDone = [..._doneKeys]..sort((a, b) => _compareKeysByDateTime(a, b, idx));
-            // 남은 일은 MY JOB에서 지정한 작업 순서 그대로 복사
             final summary = '[AirPulse MY JOB 현황]\n'
                 '✅ 완료 (${sortedDone.length}편): ${sortedDone.map(fmtJob).join(', ')}\n'
                 '⏳ 남은 일 (${_todoKeys.length}편): ${_todoKeys.map(fmtJob).join(', ')}';
@@ -3101,6 +3554,24 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               _doneKeys.clear();
             });
             _savePrefs();
+          },
+        ),
+        const Divider(),
+        ListTile(
+          leading: Icon(
+            _flexibleDownloaded ? Icons.install_mobile : Icons.system_update,
+            color: _flexibleDownloaded ? Colors.teal : const Color(0xFF00205B),
+          ),
+          title: Text(_flexibleDownloaded ? '다운로드된 업데이트 지금 설치' : '앱 업데이트 확인'),
+          subtitle: const Text('현재 버전 v$_appVersionName (빌드 $_appBuildNumber) · Google Play'),
+          onTap: () async {
+            if (_flexibleDownloaded) {
+              try {
+                await InAppUpdate.completeFlexibleUpdate();
+              } catch (_) {}
+            } else {
+              await _checkForInAppUpdate(manual: true);
+            }
           },
         ),
         const Divider(),
@@ -3157,70 +3628,96 @@ class _TerminalMiniMapPainter extends CustomPainter {
       ..style = PaintingStyle.stroke;
 
     if (zone == 'T1') {
-      // T1 실물 갈매기 날개형(서편 31~50 / 중앙 21~30 / 동편 1~20)
+      // T1 실물 갈매기 날개 + 좌우 북향 핑거(서편 41~50 / 서편핑거 30~40 / 중앙 25~29 / 동편핑거 12~24 / 동편 1~11)
       final path = Path()
-        ..moveTo(w * 0.08, h * 0.72)
-        ..lineTo(w * 0.31, h * 0.34)
-        ..lineTo(w * 0.69, h * 0.34)
-        ..lineTo(w * 0.92, h * 0.72)
-        ..lineTo(w * 0.85, h * 0.78)
-        ..lineTo(w * 0.66, h * 0.48)
-        ..lineTo(w * 0.60, h * 0.48)
-        ..lineTo(w * 0.58, h * 0.60)
-        ..lineTo(w * 0.42, h * 0.60)
-        ..lineTo(w * 0.40, h * 0.48)
-        ..lineTo(w * 0.34, h * 0.48)
-        ..lineTo(w * 0.15, h * 0.78)
+        ..moveTo(w * 0.115, h * 0.855)
+        ..lineTo(w * 0.095, h * 0.800)
+        ..lineTo(w * 0.240, h * 0.555)
+        ..lineTo(w * 0.195, h * 0.210)
+        ..lineTo(w * 0.205, h * 0.160)
+        ..lineTo(w * 0.245, h * 0.165)
+        ..lineTo(w * 0.305, h * 0.505)
+        ..lineTo(w * 0.500, h * 0.475)
+        ..lineTo(w * 0.695, h * 0.505)
+        ..lineTo(w * 0.755, h * 0.165)
+        ..lineTo(w * 0.795, h * 0.160)
+        ..lineTo(w * 0.805, h * 0.210)
+        ..lineTo(w * 0.760, h * 0.555)
+        ..lineTo(w * 0.905, h * 0.800)
+        ..lineTo(w * 0.885, h * 0.855)
+        ..lineTo(w * 0.850, h * 0.865)
+        ..lineTo(w * 0.715, h * 0.635)
+        ..lineTo(w * 0.600, h * 0.605)
+        ..lineTo(w * 0.580, h * 0.680)
+        ..lineTo(w * 0.420, h * 0.680)
+        ..lineTo(w * 0.400, h * 0.605)
+        ..lineTo(w * 0.285, h * 0.635)
+        ..lineTo(w * 0.150, h * 0.865)
         ..close();
       canvas.drawPath(path, bldPaint);
       canvas.drawPath(path, linePaint);
-      _drawLabel(canvas, '서편 (31~50)', Offset(w * 0.15, h * 0.07), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '중앙 (21~30)', Offset(w * 0.50, h * 0.07), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '동편 (1~20)', Offset(w * 0.85, h * 0.07), const Color(0xFF475569), 9.5);
+
+      final spineGuide = Paint()
+        ..color = const Color(0x7394A3B8)
+        ..strokeWidth = 1.0
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(Offset(w * 0.225, h * 0.195), Offset(w * 0.275, h * 0.545), spineGuide);
+      canvas.drawLine(Offset(w * 0.775, h * 0.195), Offset(w * 0.725, h * 0.545), spineGuide);
+      canvas.drawLine(Offset(w * 0.275, h * 0.545), Offset(w * 0.500, h * 0.530), spineGuide);
+      canvas.drawLine(Offset(w * 0.500, h * 0.530), Offset(w * 0.725, h * 0.545), spineGuide);
+      canvas.drawLine(Offset(w * 0.275, h * 0.545), Offset(w * 0.120, h * 0.815), spineGuide);
+      canvas.drawLine(Offset(w * 0.725, h * 0.545), Offset(w * 0.880, h * 0.815), spineGuide);
+
+      _drawLabel(canvas, '서편핑거 (31~39)', Offset(w * 0.21, h * 0.04), const Color(0xFF475569), 9.0);
+      _drawLabel(canvas, '중앙 (25~29)', Offset(w * 0.50, h * 0.04), const Color(0xFF475569), 9.0);
+      _drawLabel(canvas, '동편핑거 (12~24)', Offset(w * 0.79, h * 0.04), const Color(0xFF475569), 9.0);
+      _drawLabel(canvas, '서편 (42~49)', Offset(w * 0.16, h * 0.89), const Color(0xFF475569), 8.8);
+      _drawLabel(canvas, '동편 (6~11)', Offset(w * 0.84, h * 0.89), const Color(0xFF475569), 8.8);
     } else if (zone == '탑승동') {
-      // 탑승동 실물 일자형 (북측 짝수 / 남측 홀수)
+      // 탑승동 실물 일자형 (중앙 홀 + 북측 짝수 / 남측 홀수 + 좌측 끝 132 / 우측 끝 101)
       final pier = RRect.fromRectAndRadius(
-        Rect.fromLTWH(w * 0.08, h * 0.40, w * 0.84, h * 0.18),
-        const Radius.circular(6),
+        Rect.fromLTWH(w * 0.07, h * 0.39, w * 0.86, h * 0.20),
+        const Radius.circular(10),
       );
       final core = RRect.fromRectAndRadius(
-        Rect.fromLTWH(w * 0.45, h * 0.35, w * 0.10, h * 0.28),
-        const Radius.circular(4),
+        Rect.fromLTWH(w * 0.43, h * 0.33, w * 0.14, h * 0.32),
+        const Radius.circular(5),
       );
       canvas.drawRRect(pier, bldPaint);
       canvas.drawRRect(core, bldPaint);
       canvas.drawRRect(pier, linePaint);
       canvas.drawRRect(core, linePaint);
-      _drawLabel(canvas, '서편 (116~132)', Offset(w * 0.16, h * 0.06), const Color(0xFF475569), 9.2);
-      _drawLabel(canvas, '북측(짝수) / 남측(홀수)', Offset(w * 0.50, h * 0.06), const Color(0xFF00205B), 9.2);
-      _drawLabel(canvas, '동편 (101~115)', Offset(w * 0.84, h * 0.06), const Color(0xFF475569), 9.2);
+
+      final spineGuide = Paint()
+        ..color = const Color(0x7394A3B8)
+        ..strokeWidth = 1.0
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(Offset(w * 0.10, h * 0.49), Offset(w * 0.90, h * 0.49), spineGuide);
+
+      _drawLabel(canvas, '서편 (121~132)', Offset(w * 0.17, h * 0.05), const Color(0xFF475569), 9.2);
+      _drawLabel(canvas, '북측(짝수) / 남측(홀수)', Offset(w * 0.50, h * 0.05), const Color(0xFF00205B), 9.2);
+      _drawLabel(canvas, '동편 (101~114)', Offset(w * 0.83, h * 0.05), const Color(0xFF475569), 9.2);
     } else if (zone == 'T2') {
       // T2 4단계 확장 실물 H자형 (좌측 동편 254~291 / 중앙 248~253 / 우측 서편 208~247)
       final path = Path()
-        // 동편(좌측) 북단 헤드
         ..moveTo(w * 0.16, h * 0.16)
         ..lineTo(w * 0.22, h * 0.16)
         ..lineTo(w * 0.23, h * 0.41)
-        // 중앙 본관 북측
         ..lineTo(w * 0.77, h * 0.41)
-        // 서편(우측) 북단 헤드
         ..lineTo(w * 0.78, h * 0.16)
         ..lineTo(w * 0.84, h * 0.16)
         ..lineTo(w * 0.85, h * 0.78)
-        // 서편(우측) 남단 원형 헤드
         ..lineTo(w * 0.86, h * 0.85)
         ..lineTo(w * 0.80, h * 0.87)
         ..lineTo(w * 0.74, h * 0.83)
         ..lineTo(w * 0.77, h * 0.74)
         ..lineTo(w * 0.77, h * 0.54)
-        // 중앙 본관 남측 (출국장/랜드사이드 돌출부 포함)
         ..lineTo(w * 0.62, h * 0.54)
         ..lineTo(w * 0.59, h * 0.60)
         ..lineTo(w * 0.41, h * 0.60)
         ..lineTo(w * 0.38, h * 0.54)
         ..lineTo(w * 0.23, h * 0.54)
         ..lineTo(w * 0.23, h * 0.74)
-        // 동편(좌측) 남단 원형 헤드
         ..lineTo(w * 0.26, h * 0.83)
         ..lineTo(w * 0.20, h * 0.87)
         ..lineTo(w * 0.14, h * 0.85)
@@ -3229,7 +3726,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       canvas.drawPath(path, bldPaint);
       canvas.drawPath(path, linePaint);
 
-      // 중앙 내부 복도 보조선
       final spineGuide = Paint()
         ..color = const Color(0x7394A3B8)
         ..strokeWidth = 1.0
@@ -3253,14 +3749,36 @@ class _TerminalMiniMapPainter extends CustomPainter {
       _drawLabel(canvas, '원격 300번대', Offset(w * 0.27, h * 0.08), const Color(0xFF475569), 9.5);
       _drawLabel(canvas, '원격 500번대', Offset(w * 0.73, h * 0.08), const Color(0xFF475569), 9.5);
     } else {
-      final r1 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.08, h * 0.38, w * 0.40, h * 0.24), const Radius.circular(6));
-      final r2 = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.52, h * 0.38, w * 0.40, h * 0.24), const Radius.circular(6));
-      canvas.drawRRect(r1, bldPaint);
-      canvas.drawRRect(r2, bldPaint);
-      canvas.drawRRect(r1, linePaint);
-      canvas.drawRRect(r2, linePaint);
-      _drawLabel(canvas, '화물 서편 (631~)', Offset(w * 0.28, h * 0.09), const Color(0xFF475569), 9.5);
-      _drawLabel(canvas, '화물 동편 (601~630)', Offset(w * 0.72, h * 0.09), const Color(0xFF475569), 9.5);
+      // 화물 1지구(우하단: 601~636) + 화물 2지구(좌상단: 641~683)
+      final apron2 = RRect.fromRectAndRadius(
+        Rect.fromLTWH(w * 0.06, h * 0.16, w * 0.42, h * 0.38),
+        const Radius.circular(6),
+      );
+      final apron1 = RRect.fromRectAndRadius(
+        Rect.fromLTWH(w * 0.52, h * 0.44, w * 0.42, h * 0.38),
+        const Radius.circular(6),
+      );
+      final terminal1 = RRect.fromRectAndRadius(
+        Rect.fromLTWH(w * 0.54, h * 0.84, w * 0.38, h * 0.09),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(apron2, bldPaint);
+      canvas.drawRRect(apron1, bldPaint);
+      canvas.drawRRect(apron2, linePaint);
+      canvas.drawRRect(apron1, linePaint);
+      canvas.drawRRect(terminal1, Paint()..color = const Color(0xFF94A3B8));
+
+      final taxiGuide = Paint()
+        ..color = const Color(0x9964748B)
+        ..strokeWidth = 1.1
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(Offset(w * 0.08, h * 0.345), Offset(w * 0.50, h * 0.345), taxiGuide);
+      canvas.drawLine(Offset(w * 0.50, h * 0.345), Offset(w * 0.50, h * 0.625), taxiGuide);
+      canvas.drawLine(Offset(w * 0.50, h * 0.625), Offset(w * 0.92, h * 0.625), taxiGuide);
+
+      _drawLabel(canvas, '화물 2지구 (641~655 / 671~683)', Offset(w * 0.27, h * 0.04), const Color(0xFF475569), 8.8);
+      _drawLabel(canvas, '화물 1지구 (601~616 / 621~636)', Offset(w * 0.73, h * 0.32), const Color(0xFF475569), 8.8);
+      _drawLabel(canvas, '화물터미널', Offset(w * 0.73, h * 0.845), Colors.white, 8.2, bold: true);
     }
 
     if (pins.isEmpty) {
@@ -3275,7 +3793,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round
       ..style = PaintingStyle.stroke;
 
-    // 건물 내부 복도를 따라 꺾여서 그려지는 경로선
     for (int i = 0; i < pins.length - 1; i++) {
       final p1 = Offset(pins[i].xRatio, pins[i].yRatio);
       final p2 = Offset(pins[i + 1].xRatio, pins[i + 1].yRatio);
@@ -3296,7 +3813,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       canvas.drawCircle(center, 9.0, Paint()..color = p.color);
       _drawLabel(canvas, '${p.order}', center, Colors.white, 9.5, bold: true, centerY: true);
 
-      // 핀 번호(주기장) 라벨이 인접 핀과 겹치지 않도록 좌·우·상·하 스마트 배치
       Offset labelPos;
       if (zone == 'T2') {
         if (p.xRatio <= 0.17) {
@@ -3311,6 +3827,26 @@ class _TerminalMiniMapPainter extends CustomPainter {
           final labelY = p.yRatio > 0.66 ? math.max(10.0, cy - 14.5) : math.min(h - 9.0, cy + 14.5);
           labelPos = Offset(cx, labelY);
         }
+      } else if (zone == 'T1') {
+        if (p.xRatio <= 0.20) {
+          labelPos = Offset(math.max(14.0, cx - 18.0), cy);
+        } else if (p.xRatio >= 0.80) {
+          labelPos = Offset(math.min(w - 14.0, cx + 18.0), cy);
+        } else if (p.yRatio <= 0.25) {
+          labelPos = Offset(cx, math.max(10.0, cy - 14.5));
+        } else if (p.yRatio >= 0.72) {
+          labelPos = Offset(cx, math.min(h - 9.0, cy + 14.5));
+        } else {
+          final labelY = p.yRatio < 0.50 ? cy - 14.5 : cy + 14.5;
+          labelPos = Offset(cx, labelY);
+        }
+      } else if (zone == '화물') {
+        final isTopRow = (p.xRatio < 0.50 && p.yRatio < 0.345) ||
+            (p.xRatio >= 0.50 && p.yRatio < 0.625);
+        final labelY = isTopRow
+            ? math.max(10.0, cy - 14.5)
+            : math.min(h - 9.0, cy + 14.5);
+        labelPos = Offset(cx, labelY);
       } else {
         final labelY = p.yRatio > 0.66 ? math.max(10.0, cy - 15.0) : math.min(h - 9.0, cy + 15.5);
         labelPos = Offset(cx, labelY);
@@ -3345,5 +3881,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _TerminalMiniMapPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _TerminalMiniMapPainter oldDelegate) =>
+      oldDelegate.zone != zone || !listEquals(oldDelegate.pins, pins);
 }
