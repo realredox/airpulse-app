@@ -92,8 +92,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     with WidgetsBindingObserver {
   static const String dbUrl =
       'https://storage.googleapis.com/airpulse-icn-data-2026/flight_db.json';
-  static const String _appVersionName = '1.0.9';
-  static const int _appBuildNumber = 10; // pubspec.yaml의 +10과 일치
+  static const String _appVersionName = '1.0.10';
+  static const int _appBuildNumber = 11; // pubspec.yaml의 +11과 일치
 
   int _tabIndex = 0;
   bool _loading = true;
@@ -196,9 +196,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         },
         onError: (_) {},
       );
-    } catch (_) {
-      // 비-Play 환경 / 에뮬레이터 예외 무시
-    }
+    } catch (_) {}
   }
 
   Future<void> _resumePendingUpdateIfNeeded() async {
@@ -264,10 +262,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         return;
       }
 
-      // 중요 업데이트(Immediate) 조건:
-      // 1) Play 스토어 우선순위(updatePriority) >= 4
-      // 2) flight_db.json의 min_build(또는 force_update_below) > 현재 빌드
-      // 3) 업데이트 출시 후 7일 이상 미적용(stalenessDays >= 7)
       final forceByRemote =
           _remoteMinBuild != null && _appBuildNumber < _remoteMinBuild!;
       final highPriority = info.updatePriority >= 4;
@@ -365,7 +359,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     );
   }
 
-  // 비트맵/이미지 다운샘플링 공통 헬퍼 (추후 이미지 위젯 추가 시 2~3배 디코딩 메모리 절감)
+  // 비트맵/이미지 다운샘플링 공통 헬퍼
   static ImageProvider downsampledAssetImage(
     String assetPath,
     BuildContext context, {
@@ -549,7 +543,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       return '탑승동 서편';
     }
     if (zone == 'T2') {
-      // 인천공항 공식 구역: 208~247 서편(231 인근), 248~253 중앙, 254~291 동편(268 인근)
       if (n <= 247) return 'T2 서편';
       if (n <= 253) return 'T2 중앙';
       return 'T2 동편';
@@ -558,7 +551,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       return n < 500 ? '원격 300' : '원격 500';
     }
     if (zone == '화물') {
-      // Cargo Apron 1: 601~616, 621~636 / Cargo Apron 2: 641~655, 671~683
       return n <= 636 ? '화물 1지구(동)' : '화물 2지구(서)';
     }
     return zone;
@@ -653,7 +645,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     return '$dd:$gubun:$flt';
   }
 
-  // 기존 2파트 키(예전 버전 저장 데이터 및 구분 없는 CSV 폴백 호환용)
   String _legacyRowKey(Map<String, dynamic> r) {
     final ymd = (r['일자코드'] ?? '').toString().trim();
     final flt = (r['편명'] ?? '').toString().trim().toUpperCase();
@@ -1103,6 +1094,70 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     ];
   }
 
+  // 구역별 감성 파스텔 칩 (T1·T2·탑승동·화물·원격)
+  Widget _buildZoneStandBadge(
+    String zone,
+    String stand, {
+    double fontSize = 11.5,
+    bool compact = false,
+  }) {
+    Color bg = const Color(0xFFF1F5F9);
+    Color fg = const Color(0xFF64748B);
+    Color border = const Color(0xFFE2E8F0);
+
+    switch (zone) {
+      case 'T1':
+        bg = const Color(0xFFE8EDFA);
+        fg = const Color(0xFF1E3A8A);
+        border = const Color(0xFFC7D2FE);
+        break;
+      case 'T2':
+        bg = const Color(0xFFDDF5F2);
+        fg = const Color(0xFF0F766E);
+        border = const Color(0xFF99F6E4);
+        break;
+      case '탑승동':
+        bg = const Color(0xFFF3E8FF);
+        fg = const Color(0xFF6B21A8);
+        border = const Color(0xFFE9D5FF);
+        break;
+      case '화물':
+        bg = const Color(0xFFF5EBE0);
+        fg = const Color(0xFF78350F);
+        border = const Color(0xFFE6CCB2);
+        break;
+      case '원격':
+        bg = const Color(0xFFE8EEF5);
+        fg = const Color(0xFF334155);
+        border = const Color(0xFFCBD5E1);
+        break;
+    }
+
+    final standTxt = stand.trim().isEmpty ? '-' : stand.trim();
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 5 : 7,
+        vertical: compact ? 1.5 : 2,
+      ),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: border, width: 0.9),
+      ),
+      child: Text(
+        '$zone · $standTxt',
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.bold,
+          color: fg,
+        ),
+      ),
+    );
+  }
+
   // ===== TAB 0: 전체 운항 =====
   Widget _buildAllFlightsTab() {
     final kw = _searchKw.trim().toUpperCase();
@@ -1284,7 +1339,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     final regRaw = (r['등록기호'] ?? '').toString().trim();
     final reg = regRaw.isEmpty ? '-' : regRaw;
     final stand = (r['주기장'] ?? '').toString().trim();
-    final standTxt = '주기장${stand.isEmpty ? '-' : stand}';
     final schedLbl = isIn ? 'STA' : 'STD';
     final estLbl = isIn ? 'ETA' : 'ETD';
     final actLbl = isIn ? 'ATA' : 'ATD';
@@ -1324,8 +1378,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                                     isIn ? 'IN/B' : 'OUT/B',
                                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: isIn ? Colors.blue.shade800 : Colors.orange.shade900),
                                   ),
-                                  const SizedBox(width: 6),
-                                  Text(zone, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                                   if (r['_changed'] == true) ...[
                                     const SizedBox(width: 6),
                                     Container(
@@ -1340,12 +1392,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                           ),
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          standTxt,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
-                        ),
+                        _buildZoneStandBadge(zone, stand.isEmpty ? '-' : stand, fontSize: 11.5),
                       ],
                     ),
                     const SizedBox(height: 3),
@@ -1538,7 +1585,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     );
   }
 
-  Future<void> _confirmDeleteJobItem(String k, String label, bool isTodo) async {
+  Future<bool> _showConfirmDeleteDialog(String label) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1553,7 +1600,12 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         ],
       ),
     );
-    if (ok == true) {
+    return ok == true;
+  }
+
+  Future<void> _confirmDeleteJobItem(String k, String label, bool isTodo) async {
+    final ok = await _showConfirmDeleteDialog(label);
+    if (ok) {
       setState(() {
         if (isTodo) {
           _todoKeys.remove(k);
@@ -1642,7 +1694,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     return cmp != 0 ? cmp : a.compareTo(b);
   }
 
-  Widget _buildStatusBadge(String status) {
+  Widget _buildStatusBadge(String status, {bool compact = false}) {
     if (status.isEmpty || status == '-') return const SizedBox.shrink();
     Color bg = const Color(0xFFE0F2FE);
     Color fg = const Color(0xFF0369A1);
@@ -1667,7 +1719,10 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 5 : 6,
+        vertical: compact ? 1.0 : 1.5,
+      ),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(5),
@@ -1677,12 +1732,16 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         status,
         maxLines: 1,
         softWrap: false,
-        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: fg),
+        style: TextStyle(
+          fontSize: compact ? 9.8 : 10.5,
+          fontWeight: FontWeight.bold,
+          color: fg,
+        ),
       ),
     );
   }
 
-  // ===== TAB 1: MY JOB (방법 A: 길게 눌러 드래그로 순서 변경) =====
+  // ===== TAB 1: MY JOB (길게 눌러 순서 변경 · ← 밀어서 삭제 · → 밀어서 완료) =====
   Widget _buildMyJobTab() {
     final idx = _buildKeyIndexes();
 
@@ -1797,25 +1856,73 @@ class _MainHomeScreenState extends State<MainHomeScreen>
 
     return Dismissible(
       key: ValueKey('${isTodo ? 'todo' : 'done'}_$k'),
-      direction: isTodo ? DismissDirection.startToEnd : DismissDirection.endToStart,
-      onDismissed: (_) {
-        setState(() {
-          if (isTodo) {
-            _todoKeys.remove(k);
-            if (!_doneKeys.contains(k)) _doneKeys.insert(0, k);
+      direction: isTodo ? DismissDirection.horizontal : DismissDirection.endToStart,
+      confirmDismiss: (direction) async {
+        if (isTodo && direction == DismissDirection.endToStart) {
+          return await _showConfirmDeleteDialog(flt);
+        }
+        return true;
+      },
+      onDismissed: (direction) {
+        if (isTodo) {
+          if (direction == DismissDirection.startToEnd) {
+            setState(() {
+              _todoKeys.remove(k);
+              if (!_doneKeys.contains(k)) _doneKeys.insert(0, k);
+            });
+            _savePrefs();
           } else {
+            setState(() {
+              _todoKeys.remove(k);
+            });
+            _savePrefs();
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('$flt MY JOB에서 삭제됨'),
+                  duration: const Duration(seconds: 1),
+                ),
+              );
+            }
+          }
+        } else {
+          setState(() {
             _doneKeys.remove(k);
             if (!_todoKeys.contains(k)) _todoKeys.add(k);
-          }
-        });
-        _savePrefs();
+          });
+          _savePrefs();
+        }
       },
       background: Container(
         color: isTodo ? Colors.teal : Colors.orange,
         alignment: isTodo ? Alignment.centerLeft : Alignment.centerRight,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Icon(isTodo ? Icons.check : Icons.undo, color: Colors.white),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: isTodo
+            ? const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.check, color: Colors.white),
+                  SizedBox(width: 4),
+                  Text('완료', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                ],
+              )
+            : const Icon(Icons.undo, color: Colors.white),
       ),
+      secondaryBackground: isTodo
+          ? Container(
+              color: Colors.red.shade600,
+              alignment: Alignment.centerRight,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('삭제', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                  SizedBox(width: 4),
+                  Icon(Icons.delete_outline, color: Colors.white),
+                ],
+              ),
+            )
+          : null,
       child: Card(
         color: isCancel
             ? const Color(0xFFFEF2F2)
@@ -1824,7 +1931,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
           borderRadius: BorderRadius.circular(8),
           side: r?['_changed'] == true ? const BorderSide(color: Colors.deepOrange, width: 1.5) : BorderSide.none,
         ),
-        margin: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+        margin: EdgeInsets.symmetric(horizontal: 5, vertical: isTodo ? 3 : 2.5),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(8),
           child: Container(
@@ -1845,7 +1952,9 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                   : () => _confirmDeleteJobItem(k, flt, isTodo),
               onLongPress: isTodo ? null : () => _confirmDeleteJobItem(k, flt, false),
               child: Padding(
-                padding: const EdgeInsets.all(8),
+                padding: isTodo
+                    ? const EdgeInsets.all(8)
+                    : const EdgeInsets.symmetric(horizontal: 7, vertical: 6.5),
                 child: isTodo
                     ? Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1871,35 +1980,27 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 4),
+                              const SizedBox(width: 6),
                               Text(
                                 dayMon,
                                 maxLines: 1,
                                 softWrap: false,
                                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black54),
                               ),
-                              const SizedBox(width: 4),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: () => _confirmDeleteJobItem(k, flt, true),
-                                child: const Padding(
-                                  padding: EdgeInsets.all(2),
-                                  child: Icon(Icons.close, size: 15, color: Colors.black45),
-                                ),
-                              ),
                             ],
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 4),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Expanded(
-                                child: Text(
-                                  '$zone · 주기장 $stand',
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: _buildZoneStandBadge(zone, stand, fontSize: 11.5),
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 6),
@@ -1911,7 +2012,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                               ),
                             ],
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 4),
                           Align(
                             alignment: Alignment.centerLeft,
                             child: FittedBox(
@@ -1981,7 +2082,11 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                               ),
                             ),
                           ),
-                          const SizedBox(height: 2),
+                          if (statusStr.isNotEmpty) ...[
+                            const SizedBox(height: 2.5),
+                            _buildStatusBadge(statusStr, compact: true),
+                          ],
+                          const SizedBox(height: 2.5),
                           Text(
                             hasActual ? '$actLbl $atd' : '$estLbl $eta',
                             maxLines: 1,
@@ -1993,13 +2098,14 @@ class _MainHomeScreenState extends State<MainHomeScreen>
                               color: hasActual ? const Color(0xFF0D9488) : Colors.black54,
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '주기장 $stand',
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF00205B)),
+                          const SizedBox(height: 3),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: _buildZoneStandBadge(zone, stand, fontSize: 10.5, compact: true),
+                            ),
                           ),
                         ],
                       ),
@@ -2076,13 +2182,25 @@ class _MainHomeScreenState extends State<MainHomeScreen>
           Container(
             width: double.infinity,
             color: const Color(0xFFEFF6FF),
-            padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
-            child: const Text(
-              '↕ 길게 눌러 위·아래 순서 변경  ·  → 밀어서 완료',
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xFF1E40AF)),
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+            child: const Column(
+              children: [
+                Text(
+                  '↕ 길게 눌러서 위·아래 순서 변경',
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xFF1E40AF)),
+                ),
+                SizedBox(height: 1),
+                Text(
+                  '← 밀어서 삭제   ·   → 밀어서 완료',
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xFF1E40AF)),
+                ),
+              ],
             ),
           ),
         Expanded(
@@ -2161,11 +2279,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
   // 실제 인천공항 구역별 게이트 정규화 좌표 (0.0~1.0)
   Offset _standPinPos(String zone, int n) {
     if (zone == 'T1') {
-      // 실제 인천공항 T1 배치(스크린샷 기준):
-      // 우측 동편 날개(1~11) · 우상단 동편 핑거(12~24) · 중앙 아크(25~29) · 좌상단 서편 핑거(30~40) · 좌측 서편 날개(41~50)
       final c = n.clamp(1, 50);
       const t1Pins = <int, Offset>{
-        // 동편 날개 (1~11)
         1: Offset(0.790, 0.715),
         2: Offset(0.815, 0.745),
         3: Offset(0.840, 0.775),
@@ -2177,7 +2292,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         9: Offset(0.868, 0.745),
         10: Offset(0.835, 0.695),
         11: Offset(0.792, 0.640),
-        // 동편 핑거 외곽(12~19) → 헤드/내곽(20~24)
         12: Offset(0.752, 0.480),
         13: Offset(0.764, 0.438),
         14: Offset(0.774, 0.395),
@@ -2191,13 +2305,11 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         22: Offset(0.742, 0.238),
         23: Offset(0.728, 0.315),
         24: Offset(0.708, 0.405),
-        // 중앙 아크 (25~29, 우→좌)
         25: Offset(0.675, 0.512),
         26: Offset(0.590, 0.494),
         27: Offset(0.500, 0.484),
         28: Offset(0.410, 0.494),
         29: Offset(0.325, 0.512),
-        // 서편 핑거 내곽(30,32,33,34) → 헤드/외곽(35,36,38,39,37,31,40)
         30: Offset(0.295, 0.445),
         31: Offset(0.224, 0.415),
         32: Offset(0.275, 0.355),
@@ -2209,7 +2321,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         38: Offset(0.184, 0.205),
         39: Offset(0.194, 0.260),
         40: Offset(0.246, 0.482),
-        // 서편 날개 (41~50)
         41: Offset(0.228, 0.595),
         42: Offset(0.208, 0.640),
         43: Offset(0.165, 0.695),
@@ -2225,8 +2336,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
 
     if (zone == '탑승동') {
-      // 실제 인천공항 탑승동(스크린샷 기준):
-      // 우측 끝 101 / 동편 북측 짝수(102~114)·남측 홀수(103~113) / 중앙 홀(115~120) / 서편 북측 짝수(122~130)·남측 홀수(121~131) / 좌측 끝 132
       final c = n.clamp(101, 132);
       const concoursePins = <int, Offset>{
         101: Offset(0.920, 0.490),
@@ -2243,14 +2352,12 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         112: Offset(0.655, 0.320),
         113: Offset(0.610, 0.660),
         114: Offset(0.610, 0.320),
-        // 중앙 홀 인근
         115: Offset(0.545, 0.680),
         116: Offset(0.545, 0.300),
         117: Offset(0.500, 0.680),
         118: Offset(0.500, 0.300),
         119: Offset(0.455, 0.680),
         120: Offset(0.455, 0.300),
-        // 서편
         121: Offset(0.390, 0.660),
         122: Offset(0.390, 0.320),
         123: Offset(0.335, 0.660),
@@ -2268,8 +2375,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
 
     if (zone == 'T2') {
-      // 실제 인천공항 T2 지도(4단계 확장 208~291) 기준 H자 외곽 루프 배치:
-      // 우측 서편 하단(208~231) → 우측 서편 상단(232~247) → 중앙(248~253) → 좌측 동편 상단(254~269) → 좌측 동편 하단(270~291)
       final c = n.clamp(208, 291);
 
       const westSouthHead = <int, Offset>{
@@ -2384,9 +2489,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
 
     if (zone == '화물') {
-      // RKSI AIP 공식 화물 계류장(Cargo Apron 1 & 2) 실제 배치:
-      // 좌상단 화물 2지구(Apron 2): 북측 671~683, 남측 641~655
-      // 우하단 화물 1지구(Apron 1): 북측 621~636, 남측 601~616
       final c = n.clamp(601, 699);
       if (c <= 620) {
         final t = ((c - 601) / 15.0).clamp(0.0, 1.0);
@@ -2406,13 +2508,13 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     return const Offset(0.50, 0.50);
   }
 
-  // 건물 내부 복도·유도로를 따라 꺾이는 웨이포인트 생성 (허공/활주로 직선 횡단 방지)
+  // 건물 내부 복도·유도로를 따라 꺾이는 웨이포인트 생성
   static List<Offset> _corridorWaypoints(String zone, Offset p1, Offset p2) {
     if (zone == 'T2') {
       String side(Offset p) {
-        if (p.dx >= 0.72) return 'W'; // 서편 윙 (우측)
-        if (p.dx <= 0.28) return 'E'; // 동편 윙 (좌측)
-        return 'C'; // 중앙 본관
+        if (p.dx >= 0.72) return 'W';
+        if (p.dx <= 0.28) return 'E';
+        return 'C';
       }
 
       final s1 = side(p1);
@@ -2478,7 +2580,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
 
     if (zone == 'T1') {
-      // T1 실물 5개 구역: 서편날개(WW), 서편핑거(WP), 중앙(C), 동편핑거(EP), 동편날개(EW)
       String part(Offset p) {
         if (p.dx <= 0.315 && p.dy < 0.505) return 'WP';
         if (p.dx <= 0.315) return 'WW';
@@ -2496,7 +2597,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       const eastHub = Offset(0.725, 0.545);
 
       Offset projectPierSpine(Offset p, bool isWest) {
-        // 핑거 중심축(서편 0.225,0.195 -> 0.275,0.545 / 동편 0.775,0.195 -> 0.725,0.545)
         final t = ((p.dy - 0.195) / 0.350).clamp(0.0, 1.0);
         return isWest
             ? Offset(0.225 + t * 0.050, 0.195 + t * 0.350)
@@ -2590,14 +2690,12 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       scaleX = 1260.0;
       scaleY = 1260.0;
     } else if (zone == 'T1') {
-      // T1 실물 폭 약 1,060m(0.085~0.915 = 0.83), 남북 깊이 약 735m(0.155~0.855 = 0.70)
       scaleX = 1280.0;
       scaleY = 1050.0;
     } else if (zone == '탑승동') {
       scaleX = 1080.0;
       scaleY = 220.0;
     } else if (zone == '화물') {
-      // 화물 1+2지구 총 폭 약 1,450m, 깊이 약 700m
       scaleX = 1650.0;
       scaleY = 850.0;
     } else if (zone == '원격') {
@@ -3628,7 +3726,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       ..style = PaintingStyle.stroke;
 
     if (zone == 'T1') {
-      // T1 실물 갈매기 날개 + 좌우 북향 핑거(서편 41~50 / 서편핑거 30~40 / 중앙 25~29 / 동편핑거 12~24 / 동편 1~11)
       final path = Path()
         ..moveTo(w * 0.115, h * 0.855)
         ..lineTo(w * 0.095, h * 0.800)
@@ -3674,7 +3771,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       _drawLabel(canvas, '서편 (42~49)', Offset(w * 0.16, h * 0.89), const Color(0xFF475569), 8.8);
       _drawLabel(canvas, '동편 (6~11)', Offset(w * 0.84, h * 0.89), const Color(0xFF475569), 8.8);
     } else if (zone == '탑승동') {
-      // 탑승동 실물 일자형 (중앙 홀 + 북측 짝수 / 남측 홀수 + 좌측 끝 132 / 우측 끝 101)
       final pier = RRect.fromRectAndRadius(
         Rect.fromLTWH(w * 0.07, h * 0.39, w * 0.86, h * 0.20),
         const Radius.circular(10),
@@ -3698,7 +3794,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       _drawLabel(canvas, '북측(짝수) / 남측(홀수)', Offset(w * 0.50, h * 0.05), const Color(0xFF00205B), 9.2);
       _drawLabel(canvas, '동편 (101~114)', Offset(w * 0.83, h * 0.05), const Color(0xFF475569), 9.2);
     } else if (zone == 'T2') {
-      // T2 4단계 확장 실물 H자형 (좌측 동편 254~291 / 중앙 248~253 / 우측 서편 208~247)
       final path = Path()
         ..moveTo(w * 0.16, h * 0.16)
         ..lineTo(w * 0.22, h * 0.16)
@@ -3749,7 +3844,6 @@ class _TerminalMiniMapPainter extends CustomPainter {
       _drawLabel(canvas, '원격 300번대', Offset(w * 0.27, h * 0.08), const Color(0xFF475569), 9.5);
       _drawLabel(canvas, '원격 500번대', Offset(w * 0.73, h * 0.08), const Color(0xFF475569), 9.5);
     } else {
-      // 화물 1지구(우하단: 601~636) + 화물 2지구(좌상단: 641~683)
       final apron2 = RRect.fromRectAndRadius(
         Rect.fromLTWH(w * 0.06, h * 0.16, w * 0.42, h * 0.38),
         const Radius.circular(6),
