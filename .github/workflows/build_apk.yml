@@ -31,14 +31,16 @@ jobs:
           sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="airpulse_app"/android:label="AirPulse"/' android/app/src/main/AndroidManifest.xml
 
-      - name: 서명 키(Keystore) 연결
+      - name: 서명 키 및 Firebase(FCM) 설정 연결
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
           cat <<EOF > android/key.properties
           storePassword=$KEYSTORE_PASSWORD
           keyPassword=$KEY_PASSWORD
@@ -46,6 +48,38 @@ jobs:
           storeFile=upload-keystore.jks
           EOF
           python3 -c '
+          import re
+
+          # 1) AndroidManifest.xml에 알림·진동 권한 및 기본 알림 채널 추가
+          mp = "android/app/src/main/AndroidManifest.xml"
+          with open(mp) as f: ms = f.read()
+          if "POST_NOTIFICATIONS" not in ms:
+              ms = ms.replace(
+                  "<application",
+                  "<uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\"/>\n    <uses-permission android:name=\"android.permission.VIBRATE\"/>\n    <application",
+                  1,
+              )
+          if "default_notification_channel_id" not in ms:
+              ms = ms.replace(
+                  "</application>",
+                  "    <meta-data android:name=\"com.google.firebase.messaging.default_notification_channel_id\" android:value=\"airpulse_sound\" />\n    </application>",
+                  1,
+              )
+          with open(mp, "w") as f: f.write(ms)
+
+          # 2) settings.gradle.kts에 google-services 플러그인 추가
+          sp = "android/settings.gradle.kts"
+          with open(sp) as f: ss = f.read()
+          if "com.google.gms.google-services" not in ss:
+              ss = re.sub(
+                  r"(id\(\"com\.android\.application\"\)[^\n]*)",
+                  "\\1\n    id(\"com.google.gms.google-services\") version \"4.4.4\" apply false",
+                  ss,
+                  count=1,
+              )
+              with open(sp, "w") as f: f.write(ss)
+
+          # 3) app/build.gradle.kts에 서명 키 + google-services + desugaring + minSdk 24 반영
           p = "android/app/build.gradle.kts"
           with open(p) as f: s = f.read()
           sign = """import java.util.Properties
@@ -54,7 +88,26 @@ jobs:
           val keystorePropertiesFile = rootProject.file("key.properties")
           if (keystorePropertiesFile.exists()) { keystoreProperties.load(FileInputStream(keystorePropertiesFile)) }
           """
-          s = sign + s.replace("signingConfig = signingConfigs.getByName(\"debug\")", "signingConfig = signingConfigs.create(\"release\") {\n                keyAlias = keystoreProperties.getProperty(\"keyAlias\")\n                keyPassword = keystoreProperties.getProperty(\"keyPassword\")\n                storeFile = file(keystoreProperties.getProperty(\"storeFile\"))\n                storePassword = keystoreProperties.getProperty(\"storePassword\")\n            }")
+          s = sign + s.replace(
+              "signingConfig = signingConfigs.getByName(\"debug\")",
+              "signingConfig = signingConfigs.create(\"release\") {\n                keyAlias = keystoreProperties.getProperty(\"keyAlias\")\n                keyPassword = keystoreProperties.getProperty(\"keyPassword\")\n                storeFile = file(keystoreProperties.getProperty(\"storeFile\"))\n                storePassword = keystoreProperties.getProperty(\"storePassword\")\n            }"
+          )
+          if "com.google.gms.google-services" not in s:
+              s = s.replace(
+                  "id(\"com.android.application\")",
+                  "id(\"com.android.application\")\n    id(\"com.google.gms.google-services\")",
+                  1,
+              )
+          if "isCoreLibraryDesugaringEnabled" not in s:
+              s = re.sub(
+                  r"(compileOptions\s*\{)",
+                  "\\1\n        isCoreLibraryDesugaringEnabled = true",
+                  s,
+                  count=1,
+              )
+          s = s.replace("minSdk = flutter.minSdkVersion", "minSdk = maxOf(flutter.minSdkVersion, 24)")
+          if "desugar_jdk_libs" not in s:
+              s += "\ndependencies {\n    coreLibraryDesugaring(\"com.android.tools:desugar_jdk_libs:2.1.4\")\n}\n"
           with open(p, "w") as f: f.write(s)
           '
 

@@ -2,19 +2,69 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:in_app_update/in_app_update.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_picker/file_picker.dart';
 
-void main() {
+final FlutterLocalNotificationsPlugin _localNotifications =
+    FlutterLocalNotificationsPlugin();
+
+const AndroidNotificationChannel _channelSound = AndroidNotificationChannel(
+  'airpulse_sound',
+  'AirPulse 알림 (소리+진동)',
+  description: 'MY JOB 편명 상태 변경 알림 (소리+진동)',
+  importance: Importance.high,
+  playSound: true,
+  enableVibration: true,
+);
+
+const AndroidNotificationChannel _channelVibrate = AndroidNotificationChannel(
+  'airpulse_vibrate',
+  'AirPulse 알림 (진동만)',
+  description: 'MY JOB 편명 상태 변경 알림 (진동만)',
+  importance: Importance.high,
+  playSound: false,
+  enableVibration: true,
+);
+
+const AndroidNotificationChannel _channelSilent = AndroidNotificationChannel(
+  'airpulse_silent',
+  'AirPulse 알림 (무음)',
+  description: 'MY JOB 편명 상태 변경 알림 (배너만 표시)',
+  importance: Importance.defaultImportance,
+  playSound: false,
+  enableVibration: false,
+);
+
+@pragma('vm:entry-point')
+Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  if (!kIsWeb && Platform.isAndroid) {
+    try {
+      await Firebase.initializeApp();
+    } catch (_) {}
+  }
+}
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 비트맵/이미지 메모리 캐시 상한 최적화 (저사양 단말 메모리 과다 점유 방지)
   PaintingBinding.instance.imageCache.maximumSize = 100;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 32 << 20; // 32 MB
+
+  if (!kIsWeb && Platform.isAndroid) {
+    try {
+      await Firebase.initializeApp();
+      FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+    } catch (_) {}
+  }
+
   runApp(const AirPulseApp());
 }
 
@@ -92,8 +142,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     with WidgetsBindingObserver {
   static const String dbUrl =
       'https://storage.googleapis.com/airpulse-icn-data-2026/flight_db.json';
-  static const String _appVersionName = '1.0.10';
-  static const int _appBuildNumber = 11; // pubspec.yaml의 +11과 일치
+  static const String _appVersionName = '1.1.0';
+  static const int _appBuildNumber = 12; // pubspec.yaml의 +12와 일치
 
   int _tabIndex = 0;
   bool _loading = true;
@@ -131,11 +181,24 @@ class _MainHomeScreenState extends State<MainHomeScreen>
   bool _updateInProgress = false;
   StreamSubscription<InstallStatus>? _installStatusSub;
 
+  // MY JOB 상태 알림 설정 (기본값 OFF, 방식 3: 세분화 Topic + OS 직통 푸시)
+  bool _alarmEnabled = false;
+  String _alarmMode = 's'; // s: 소리+진동, v: 진동만, m: 무음
+  Set<String> _alarmInEvents = {'ldg', 'arr', 'gate', 'abn'};
+  Set<String> _alarmOutEvents = {'prep', 'brd', 'gate', 'abn'};
+  Set<String> _subscribedTopics = {};
+  bool _fcmSyncInProgress = false;
+  bool _fcmSyncQueued = false;
+  bool _localNotifReady = false;
+  StreamSubscription<RemoteMessage>? _fcmForegroundSub;
+  StreamSubscription<RemoteMessage>? _fcmOpenedSub;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _setDefault6Hours();
+    _initNotifications();
     _loadPrefs();
     _fetchData();
     _timer = Timer.periodic(
@@ -152,6 +215,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _installStatusSub?.cancel();
+    _fcmForegroundSub?.cancel();
+    _fcmOpenedSub?.cancel();
     _timer?.cancel();
     _searchCtrl.dispose();
     _fixedAlCtrl.dispose();
@@ -171,6 +236,193 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       _resumePendingUpdateIfNeeded();
     } else if (state == AppLifecycleState.paused) {
       PaintingBinding.instance.imageCache.clearLiveImages();
+    }
+  }
+
+  // ===== 알림 채널 · FCM 리스너 · Topic 동기화 =====
+  Future<void> _initNotifications() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      const initSettings = InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+      );
+      await _localNotifications.initialize(
+        settings: initSettings,
+        onDidReceiveNotificationResponse: (_) {
+          if (mounted) setState(() => _tabIndex = 1);
+        },
+      );
+
+      final androidPlugin = _localNotifications
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      await androidPlugin?.createNotificationChannel(_channelSound);
+      await androidPlugin?.createNotificationChannel(_channelVibrate);
+      await androidPlugin?.createNotificationChannel(_channelSilent);
+
+      final launchDetails =
+          await _localNotifications.getNotificationAppLaunchDetails();
+      if (launchDetails?.didNotificationLaunchApp == true && mounted) {
+        setState(() => _tabIndex = 1);
+      }
+
+      _localNotifReady = true;
+
+      _fcmForegroundSub = FirebaseMessaging.onMessage.listen((message) {
+        _showForegroundNotification(message);
+      });
+
+      _fcmOpenedSub = FirebaseMessaging.onMessageOpenedApp.listen((_) {
+        if (mounted) setState(() => _tabIndex = 1);
+      });
+
+      final initialMsg = await FirebaseMessaging.instance.getInitialMessage();
+      if (initialMsg != null && mounted) {
+        setState(() => _tabIndex = 1);
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _ensureNotificationPermission() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final androidPlugin = _localNotifications
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      final granted = await androidPlugin?.requestNotificationsPermission();
+      if (granted != null) return granted;
+      final settings = await FirebaseMessaging.instance.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      return settings.authorizationStatus == AuthorizationStatus.authorized ||
+          settings.authorizationStatus == AuthorizationStatus.provisional;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _showForegroundNotification(RemoteMessage message) async {
+    if (!_localNotifReady || !_alarmEnabled) return;
+    final title =
+        message.notification?.title ?? message.data['title']?.toString() ?? '';
+    final body =
+        message.notification?.body ?? message.data['body']?.toString() ?? '';
+    if (title.isEmpty && body.isEmpty) return;
+
+    final channel = switch (_alarmMode) {
+      'v' => _channelVibrate,
+      'm' => _channelSilent,
+      _ => _channelSound,
+    };
+
+    final details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        channel.id,
+        channel.name,
+        channelDescription: channel.description,
+        importance: channel.importance,
+        priority: _alarmMode == 'm' ? Priority.defaultPriority : Priority.high,
+        playSound: channel.playSound,
+        enableVibration: channel.enableVibration,
+        icon: '@mipmap/ic_launcher',
+      ),
+    );
+
+    final notifId = DateTime.now().millisecondsSinceEpoch & 0x7fffffff;
+    await _localNotifications.show(
+      id: notifId,
+      title: title,
+      body: body,
+      notificationDetails: details,
+      payload: 'my_job',
+    );
+  }
+
+  Set<String> _computeDesiredTopics() {
+    if (!_alarmEnabled) return <String>{};
+    final idx = _buildKeyIndexes();
+    final now = DateTime.now();
+    final minAllowedDt = DateTime(now.year, now.month, now.day)
+        .subtract(const Duration(days: 1));
+    final minYmd =
+        '${minAllowedDt.year}${minAllowedDt.month.toString().padLeft(2, '0')}${minAllowedDt.day.toString().padLeft(2, '0')}';
+
+    final desired = <String>{};
+    for (final k in _todoKeys) {
+      final r = _findRecordForKey(k, idx);
+      String ymd = '';
+      String gubun = '';
+      String rawFlt = '';
+
+      if (r != null) {
+        ymd = (r['일자코드'] ?? '').toString().trim();
+        gubun = _rowGubun(r);
+        rawFlt = (r['편명'] ?? '').toString().trim();
+      } else {
+        final parts = k.split(':');
+        if (parts.length == 3 && parts[0].length == 8) {
+          ymd = parts[0];
+          gubun = parts[1].toUpperCase();
+          rawFlt = parts[2];
+        }
+      }
+
+      if (ymd.length != 8 || ymd.compareTo(minYmd) < 0) continue;
+      if (gubun != 'INBOUND' && gubun != 'OUTBOUND') continue;
+
+      final normFlt =
+          _normalizeFlt(rawFlt).replaceAll(RegExp(r'[^A-Z0-9]'), '');
+      if (normFlt.isEmpty) continue;
+
+      final ioShort = gubun == 'INBOUND' ? 'IN' : 'OUT';
+      final events = gubun == 'INBOUND' ? _alarmInEvents : _alarmOutEvents;
+      for (final ev in events) {
+        desired.add('ap_${ymd}_${ioShort}_${normFlt}_${ev}_$_alarmMode');
+      }
+    }
+    return desired;
+  }
+
+  Future<void> _syncFcmTopics() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    if (_fcmSyncInProgress) {
+      _fcmSyncQueued = true;
+      return;
+    }
+    _fcmSyncInProgress = true;
+
+    try {
+      do {
+        _fcmSyncQueued = false;
+        final desired = _computeDesiredTopics();
+        final toUnsub = _subscribedTopics.difference(desired).toList();
+        final toSub = desired.difference(_subscribedTopics).toList();
+
+        for (final topic in toUnsub) {
+          try {
+            await FirebaseMessaging.instance.unsubscribeFromTopic(topic);
+            _subscribedTopics.remove(topic);
+          } catch (_) {}
+        }
+
+        for (final topic in toSub) {
+          try {
+            await FirebaseMessaging.instance.subscribeToTopic(topic);
+            _subscribedTopics.add(topic);
+          } catch (_) {}
+        }
+
+        final p = await SharedPreferences.getInstance();
+        await p.setStringList(
+          'subscribed_fcm_topics',
+          _subscribedTopics.toList(),
+        );
+      } while (_fcmSyncQueued);
+    } catch (_) {
+    } finally {
+      _fcmSyncInProgress = false;
     }
   }
 
@@ -397,16 +649,34 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       _useFixedAirlines = p.getBool('use_fixed_airlines') ?? true;
       _includeCs = p.getBool('include_cs') ?? false;
       _fixedAlCtrl.text = _fixedAirlines;
+
+      _alarmEnabled = p.getBool('alarm_enabled') ?? false;
+      _alarmMode = p.getString('alarm_mode') ?? 's';
+      final savedIn = p.getStringList('alarm_in_events');
+      if (savedIn != null) _alarmInEvents = savedIn.toSet();
+      final savedOut = p.getStringList('alarm_out_events');
+      if (savedOut != null) _alarmOutEvents = savedOut.toSet();
+      _subscribedTopics =
+          (p.getStringList('subscribed_fcm_topics') ?? []).toSet();
     });
+    _syncFcmTopics();
   }
 
-  Future<void> _savePrefs() async {
+  Future<void> _savePrefs({bool syncTopics = true}) async {
     final p = await SharedPreferences.getInstance();
     await p.setStringList('todo_keys', _todoKeys);
     await p.setStringList('done_keys', _doneKeys);
     await p.setString('fixed_airlines', _fixedAirlines);
     await p.setBool('use_fixed_airlines', _useFixedAirlines);
     await p.setBool('include_cs', _includeCs);
+
+    await p.setBool('alarm_enabled', _alarmEnabled);
+    await p.setString('alarm_mode', _alarmMode);
+    await p.setStringList('alarm_in_events', _alarmInEvents.toList());
+    await p.setStringList('alarm_out_events', _alarmOutEvents.toList());
+    if (syncTopics) {
+      _syncFcmTopics();
+    }
   }
 
   String _fmtHHMM(dynamic raw) {
@@ -743,6 +1013,8 @@ class _MainHomeScreenState extends State<MainHomeScreen>
           _loading = false;
         });
 
+        _syncFcmTopics();
+
         if (parsedMinBuild != null &&
             _appBuildNumber < parsedMinBuild &&
             !_forcedByRemoteTriggered) {
@@ -933,6 +1205,360 @@ class _MainHomeScreenState extends State<MainHomeScreen>
         SnackBar(content: Text('CSV에서 $added편을 [해야 할 일]에 등록했습니다.')),
       );
     }
+  }
+
+  // ===== 알림 세부 설정 하단 시트 =====
+  Future<void> _showAlarmSettingsSheet({bool turningOn = false}) async {
+    String tempMode = _alarmMode;
+    final tempIn = Set<String>.from(_alarmInEvents);
+    final tempOut = Set<String>.from(_alarmOutEvents);
+
+    const modeOptions = [
+      ('s', '소리+진동'),
+      ('v', '진동만'),
+      ('m', '무음'),
+    ];
+    const inOptions = [
+      ('ldg', '착륙'),
+      ('arr', '도착'),
+      ('gate', '주기장 변경'),
+      ('abn', '지연·결항'),
+    ];
+    const outOptions = [
+      ('prep', '탑승준비'),
+      ('brd', '탑승중'),
+      ('cls', '탑승마감'),
+      ('dep', '출발'),
+      ('gate', '주기장 변경'),
+      ('abn', '지연·결항'),
+    ];
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final maxH = MediaQuery.of(ctx).size.height * 0.78;
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxH),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    18,
+                    14,
+                    18,
+                    MediaQuery.of(ctx).viewPadding.bottom + 24,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'MY JOB 상태 알림 설정',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF00205B),
+                              ),
+                            ),
+                          ),
+                          if (_alarmEnabled)
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, 'off'),
+                              child: const Text(
+                                '알림 끄기',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.red,
+                                ),
+                              ),
+                            ),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () => Navigator.pop(ctx, null),
+                          ),
+                        ],
+                      ),
+                      const Text(
+                        '해야 할 일에 등록된 편명만 알림이 울립니다.',
+                        style: TextStyle(fontSize: 12, color: Colors.black54),
+                      ),
+                      const Divider(height: 18),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                '알림 방식',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF0F172A),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: modeOptions.map((item) {
+                                  final (code, label) = item;
+                                  final selected = tempMode == code;
+                                  return Expanded(
+                                    child: Padding(
+                                      padding: EdgeInsets.only(
+                                        right: code == 'm' ? 0 : 6,
+                                      ),
+                                      child: ChoiceChip(
+                                        label: SizedBox(
+                                          width: double.infinity,
+                                          child: Text(
+                                            label,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                              color: selected
+                                                  ? Colors.white
+                                                  : const Color(0xFF00205B),
+                                            ),
+                                          ),
+                                        ),
+                                        selected: selected,
+                                        selectedColor: const Color(0xFF00205B),
+                                        backgroundColor: const Color(0xFFF1F5F9),
+                                        side: BorderSide(
+                                          color: selected
+                                              ? const Color(0xFF00205B)
+                                              : const Color(0xFFCBD5E1),
+                                        ),
+                                        showCheckmark: false,
+                                        onSelected: (_) =>
+                                            setSheetState(() => tempMode = code),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                              const SizedBox(height: 14),
+                              const Text(
+                                'IN/B (도착편)',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF1D4ED8),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 7,
+                                runSpacing: 6,
+                                children: inOptions.map((item) {
+                                  final (code, label) = item;
+                                  final selected = tempIn.contains(code);
+                                  return FilterChip(
+                                    label: Text(
+                                      label,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: selected
+                                            ? Colors.white
+                                            : const Color(0xFF1E3A8A),
+                                      ),
+                                    ),
+                                    selected: selected,
+                                    selectedColor: const Color(0xFF2563EB),
+                                    checkmarkColor: Colors.white,
+                                    backgroundColor: const Color(0xFFEFF6FF),
+                                    side: BorderSide(
+                                      color: selected
+                                          ? const Color(0xFF2563EB)
+                                          : const Color(0xFFBFDBFE),
+                                    ),
+                                    onSelected: (v) {
+                                      setSheetState(() {
+                                        if (v) {
+                                          tempIn.add(code);
+                                        } else {
+                                          tempIn.remove(code);
+                                        }
+                                      });
+                                    },
+                                  );
+                                }).toList(),
+                              ),
+                              const SizedBox(height: 14),
+                              const Text(
+                                'OUT/B (출발편)',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFFC2410C),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 7,
+                                runSpacing: 6,
+                                children: outOptions.map((item) {
+                                  final (code, label) = item;
+                                  final selected = tempOut.contains(code);
+                                  return FilterChip(
+                                    label: Text(
+                                      label,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: selected
+                                            ? Colors.white
+                                            : const Color(0xFF9A3412),
+                                      ),
+                                    ),
+                                    selected: selected,
+                                    selectedColor: const Color(0xFFEA580C),
+                                    checkmarkColor: Colors.white,
+                                    backgroundColor: const Color(0xFFFFF7ED),
+                                    side: BorderSide(
+                                      color: selected
+                                          ? const Color(0xFFEA580C)
+                                          : const Color(0xFFFED7AA),
+                                    ),
+                                    onSelected: (v) {
+                                      setSheetState(() {
+                                        if (v) {
+                                          tempOut.add(code);
+                                        } else {
+                                          tempOut.remove(code);
+                                        }
+                                      });
+                                    },
+                                  );
+                                }).toList(),
+                              ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                '화면이 꺼진 상태에서 알림이 지연되면 휴대폰 설정 → AirPulse → 배터리에서 "제한 없음"으로 변경해 주세요.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.black54,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => Navigator.pop(ctx, null),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              child: const Text(
+                                '취소',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 2,
+                            child: ElevatedButton(
+                              onPressed: () {
+                                if (tempIn.isEmpty && tempOut.isEmpty) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('IN/B 또는 OUT/B 항목을 1개 이상 선택해 주세요.'),
+                                      duration: Duration(seconds: 2),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                Navigator.pop(ctx, 'save');
+                              },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF00205B),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              child: const Text(
+                                '저장',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    if (action == 'off') {
+      setState(() => _alarmEnabled = false);
+      await _savePrefs();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('MY JOB 상태 알림이 꺼졌습니다.'),
+            duration: Duration(seconds: 1),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (action != 'save') return;
+
+    final granted = await _ensureNotificationPermission();
+    setState(() {
+      _alarmEnabled = true;
+      _alarmMode = tempMode;
+      _alarmInEvents = tempIn;
+      _alarmOutEvents = tempOut;
+    });
+    await _savePrefs();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            granted || kIsWeb
+                ? (turningOn
+                    ? 'MY JOB 상태 알림이 켜졌습니다.'
+                    : 'MY JOB 알림 설정이 저장되었습니다.')
+                : '설정은 저장되었지만, 휴대폰 설정에서 AirPulse 알림 권한을 허용해 주세요.',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  String _alarmSummaryText() {
+    if (!_alarmEnabled) return '꺼짐 · 켜면 알림 조건을 선택합니다';
+    final modeLabel = switch (_alarmMode) {
+      'v' => '진동만',
+      'm' => '무음',
+      _ => '소리+진동',
+    };
+    return '$modeLabel · IN/B ${_alarmInEvents.length}개 · OUT/B ${_alarmOutEvents.length}개 · 터치하여 변경';
   }
 
   @override
@@ -1741,7 +2367,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     );
   }
 
-  // ===== TAB 1: MY JOB (길게 눌러 순서 변경 · ← 밀어서 삭제 · → 밀어서 완료) =====
+  // ===== TAB 1: MY JOB (CSV + 터미널 필터 + 알림 종 아이콘) =====
   Widget _buildMyJobTab() {
     final idx = _buildKeyIndexes();
 
@@ -1771,25 +2397,47 @@ class _MainHomeScreenState extends State<MainHomeScreen>
       children: [
         Container(
           color: Colors.white,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
           child: Row(
             children: [
               ElevatedButton.icon(
                 onPressed: _importCsvFile,
-                icon: const Icon(Icons.folder_open, size: 18),
-                label: const Text('CSV 불러오기', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF00205B), foregroundColor: Colors.white),
+                icon: const Icon(Icons.folder_open, size: 17),
+                label: const Text('CSV', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF00205B),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  minimumSize: const Size(0, 40),
+                ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: DropdownButtonFormField<String>(
                   value: _jobTermFilter,
                   isExpanded: true,
                   isDense: true,
-                  decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), border: OutlineInputBorder()),
+                  decoration: const InputDecoration(
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    border: OutlineInputBorder(),
+                  ),
                   items: _buildZoneDropdownItems(jobZoneCounts, allJobKeys.length),
                   onChanged: (v) => setState(() => _jobTermFilter = v ?? '전체'),
                 ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: _alarmEnabled ? '상태 알림 설정 (켜짐)' : '상태 알림 설정 (꺼짐)',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  _alarmEnabled
+                      ? Icons.notifications_active
+                      : Icons.notifications_off_outlined,
+                  color: _alarmEnabled
+                      ? const Color(0xFFEA580C)
+                      : const Color(0xFF94A3B8),
+                ),
+                onPressed: () => _showAlarmSettingsSheet(turningOn: !_alarmEnabled),
               ),
             ],
           ),
@@ -2276,7 +2924,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     }
   }
 
-  // 실제 인천공항 구역별 게이트 정규화 좌표 (0.0~1.0)
   Offset _standPinPos(String zone, int n) {
     if (zone == 'T1') {
       final c = n.clamp(1, 50);
@@ -2508,7 +3155,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     return const Offset(0.50, 0.50);
   }
 
-  // 건물 내부 복도·유도로를 따라 꺾이는 웨이포인트 생성
   static List<Offset> _corridorWaypoints(String zone, Offset p1, Offset p2) {
     if (zone == 'T2') {
       String side(Offset p) {
@@ -2676,7 +3322,6 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     return [p1, p2];
   }
 
-  // 실제 인천공항 건축 치수 비례 보행 거리(m) 및 예상 도보 시간(분)
   (int meters, int walkMins) _estimateWalkDistance(String zone, int n1, int n2) {
     if (n1 == 0 || n2 == 0) return (0, 0);
     if (n1 == n2) return (0, 0);
@@ -3208,7 +3853,7 @@ class _MainHomeScreenState extends State<MainHomeScreen>
     );
   }
 
-  // ===== TAB 3: 주기장 (구역별 주기장 나열 + 선택 시 -6h ~ +6h 현황) =====
+  // ===== TAB 3: 주기장 =====
   int _compareStandNames(String a, String b) {
     final na = int.tryParse(a.replaceAll(RegExp(r'[^0-9]'), '')) ?? 99999;
     final nb = int.tryParse(b.replaceAll(RegExp(r'[^0-9]'), '')) ?? 99999;
@@ -3612,6 +4257,36 @@ class _MainHomeScreenState extends State<MainHomeScreen>
             setState(() => _includeCs = v);
             _savePrefs();
           },
+        ),
+        ListTile(
+          title: const Text('MY JOB 상태 알림'),
+          subtitle: Text(
+            _alarmSummaryText(),
+            style: TextStyle(
+              fontSize: 12,
+              color: _alarmEnabled ? const Color(0xFF00205B) : Colors.black54,
+            ),
+          ),
+          onTap: () => _showAlarmSettingsSheet(turningOn: !_alarmEnabled),
+          trailing: Switch(
+            value: _alarmEnabled,
+            onChanged: (v) async {
+              if (v) {
+                await _showAlarmSettingsSheet(turningOn: true);
+              } else {
+                setState(() => _alarmEnabled = false);
+                await _savePrefs();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('MY JOB 상태 알림이 꺼졌습니다.'),
+                      duration: Duration(seconds: 1),
+                    ),
+                  );
+                }
+              }
+            },
+          ),
         ),
         const Divider(),
         ListTile(

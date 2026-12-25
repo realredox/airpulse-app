@@ -1,7 +1,7 @@
 name: airpulse_app
 description: Incheon Airport Real-Time Flight & Apron Monitor
 publish_to: 'none'
-version: 1.0.10+11
+version: 1.1.0+12
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -13,6 +13,9 @@ dependencies:
   shared_preferences: ^2.2.2
   file_picker: ^10.1.2
   in_app_update: ^4.2.5
+  firebase_core: ^4.0.0
+  firebase_messaging: ^16.0.0
+  flutter_local_notifications: '>=22.0.0 <24.0.0'
 
 dev_dependencies:
   flutter_test:
