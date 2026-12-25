@@ -86,7 +86,27 @@ jobs:
               )
               with open(sp, "w") as f: f.write(ss)
 
-          # 4) app/build.gradle.kts에 서명 키 + google-services + desugaring + compileSdk 37 + minSdk 24 반영
+          # 4) 루트 build.gradle.kts에 모든 라이브러리 플러그인(:file_picker 등) compileSdk >= 37 적용
+          bp = "android/build.gradle.kts"
+          with open(bp) as f: bs = f.read()
+          sub_patch = """subprojects {
+              afterEvaluate {
+                  if (plugins.hasPlugin("com.android.library")) {
+                      extensions.configure<com.android.build.api.dsl.LibraryExtension> {
+                          compileSdk = maxOf(compileSdk ?: 0, 37)
+                      }
+                  }
+              }
+          }
+          """
+          if "LibraryExtension" not in bs:
+              if "subprojects" in bs:
+                  bs = re.sub(r"(subprojects\s*\{)", sub_patch + "\\1", bs, count=1)
+              else:
+                  bs += "\n" + sub_patch
+              with open(bp, "w") as f: f.write(bs)
+
+          # 5) app/build.gradle.kts에 서명 키 + google-services + desugaring + compileSdk 37 + minSdk 24 반영
           p = "android/app/build.gradle.kts"
           with open(p) as f: s = f.read()
           sign = """import java.util.Properties
