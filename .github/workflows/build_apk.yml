@@ -67,7 +67,14 @@ jobs:
               )
           with open(mp, "w") as f: f.write(ms)
 
-          # 2) settings.gradle.kts에 google-services 플러그인 추가
+          # 2) gradle.properties에 플러그인 JVM 타깃 호환성 검사 우회 추가 (:file_picker 등 충돌 방지)
+          gp = "android/gradle.properties"
+          with open(gp) as f: gs = f.read()
+          if "kotlin.jvm.target.validation.mode" not in gs:
+              gs += "\nkotlin.jvm.target.validation.mode=IGNORE\n"
+              with open(gp, "w") as f: f.write(gs)
+
+          # 3) settings.gradle.kts에 google-services 플러그인 추가
           sp = "android/settings.gradle.kts"
           with open(sp) as f: ss = f.read()
           if "com.google.gms.google-services" not in ss:
@@ -79,7 +86,7 @@ jobs:
               )
               with open(sp, "w") as f: f.write(ss)
 
-          # 3) app/build.gradle.kts에 서명 키 + google-services + desugaring + minSdk 24 반영
+          # 4) app/build.gradle.kts에 서명 키 + google-services + desugaring + compileSdk 37 + minSdk 24 반영
           p = "android/app/build.gradle.kts"
           with open(p) as f: s = f.read()
           sign = """import java.util.Properties
@@ -105,6 +112,7 @@ jobs:
                   s,
                   count=1,
               )
+          s = s.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = maxOf(flutter.compileSdkVersion, 37)")
           s = s.replace("minSdk = flutter.minSdkVersion", "minSdk = maxOf(flutter.minSdkVersion, 24)")
           if "desugar_jdk_libs" not in s:
               s += "\ndependencies {\n    coreLibraryDesugaring(\"com.android.tools:desugar_jdk_libs:2.1.4\")\n}\n"
