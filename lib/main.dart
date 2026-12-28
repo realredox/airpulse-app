@@ -634,10 +634,59 @@ class _MainHomeScreenState extends State<MainHomeScreen>
   void _setDefault6Hours() {
     final now = DateTime.now();
     _fromDate = DateTime(now.year, now.month, now.day);
-    _fromHour = now.hour;
-    final end = now.add(const Duration(hours: 6));
-    _toDate = DateTime(end.year, end.month, end.day);
-    _toHour = end.hour;
+    _fromHour = 0; // 오늘 00시부터
+    _toDate = DateTime(now.year, now.month, now.day);
+    _toHour = 23; // 오늘 23시까지
+  }
+
+    // 안드로이드 하단 '<' 버튼 눌렀을 때 띄울 팝업
+  Future<bool> _showExitConfirmDialog() async {
+    return await showDialog<bool>(
+          context: context,
+          barrierDismissible: false, // 팝업 바깥 터치로 안 꺼지게 방지
+          builder: (BuildContext dialogContext) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              title: const Row(
+                children: [
+                  Icon(Icons.exit_to_app, color: Color(0xFF002B49)), // AirPulse 테마 색상
+                  SizedBox(width: 8),
+                  Text(
+                    '앱 종료',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                  ),
+                ],
+              ),
+              content: const Text(
+                'AirPulse 앱을 종료하시겠습니까?',
+                style: TextStyle(fontSize: 15),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false), // '아니오' -> 앱 유지
+                  child: const Text(
+                    '취소',
+                    style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF002B49),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: () => Navigator.of(dialogContext).pop(true), // '예' -> 종료 진행
+                  child: const Text('종료'),
+                ),
+              ],
+            );
+          },
+        ) ??
+        false;
   }
 
   Future<void> _loadPrefs() async {
@@ -1563,61 +1612,74 @@ class _MainHomeScreenState extends State<MainHomeScreen>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF00205B),
-        foregroundColor: Colors.white,
-        title: Row(
-          children: [
-            const Text('✈ AirPulse', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(color: Colors.green, borderRadius: BorderRadius.circular(10)),
-              child: Text('LIVE $_updatedAt', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-            ),
+    return PopScope(
+      canPop: false, // 안드로이드 하단 '<' 버튼 눌렀을 때 즉시 꺼지는 것을 차단
+      onPopInvokedWithResult: (bool didPop, dynamic result) async {
+        if (didPop) return;
+
+        // 종료 확인 팝업 표시
+        final bool shouldExit = await _showExitConfirmDialog();
+        if (shouldExit) {
+          // 사용자가 '종료'를 누른 경우에만 앱 닫기
+          SystemNavigator.pop();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF00205B),
+          foregroundColor: Colors.white,
+          title: Row(
+            children: [
+              const Text('✈ AirPulse', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(color: Colors.green, borderRadius: BorderRadius.circular(10)),
+                child: Text('LIVE $_updatedAt', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          actions: [
+            IconButton(icon: const Icon(Icons.refresh), onPressed: () => _fetchData()),
           ],
         ),
-        actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: () => _fetchData()),
-        ],
-      ),
-      body: _loading && _allRecords.isEmpty
-          ? const Center(child: CircularProgressIndicator())
-          : IndexedStack(
-              index: _tabIndex,
-              children: [
-                _buildAllFlightsTab(),
-                _buildMyJobTab(),
-                _buildTimelineTab(),
-                _buildApronTab(),
-                _buildSettingsTab(),
-              ],
-            ),
-      bottomNavigationBar: NavigationBarTheme(
-        data: NavigationBarThemeData(
-          labelTextStyle: WidgetStateProperty.resolveWith((states) {
-            final selected = states.contains(WidgetState.selected);
-            return TextStyle(
-              fontSize: 11,
-              fontWeight: selected ? FontWeight.bold : FontWeight.w600,
-            );
-          }),
-        ),
-        child: NavigationBar(
-          selectedIndex: _tabIndex,
-          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-          onDestinationSelected: (i) => setState(() => _tabIndex = i),
-          destinations: [
-            const NavigationDestination(icon: Icon(Icons.flight_takeoff), label: '전체 운항'),
-            NavigationDestination(
-              icon: Badge(label: Text('${_todoKeys.length}'), child: const Icon(Icons.assignment_turned_in)),
-              label: 'MY JOB',
-            ),
-            const NavigationDestination(icon: Icon(Icons.timeline), label: '타임라인'),
-            const NavigationDestination(icon: Icon(Icons.grid_view_rounded), label: '주기장'),
-            const NavigationDestination(icon: Icon(Icons.settings), label: '설정'),
-          ],
+        body: _loading && _allRecords.isEmpty
+            ? const Center(child: CircularProgressIndicator())
+            : IndexedStack(
+                index: _tabIndex,
+                children: [
+                  _buildAllFlightsTab(),
+                  _buildMyJobTab(),
+                  _buildTimelineTab(),
+                  _buildApronTab(),
+                  _buildSettingsTab(),
+                ],
+              ),
+        bottomNavigationBar: NavigationBarTheme(
+          data: NavigationBarThemeData(
+            labelTextStyle: WidgetStateProperty.resolveWith((states) {
+              final selected = states.contains(WidgetState.selected);
+              return TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.bold : FontWeight.w600,
+              );
+            }),
+          ),
+          child: NavigationBar(
+            selectedIndex: _tabIndex,
+            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+            onDestinationSelected: (i) => setState(() => _tabIndex = i),
+            destinations: [
+              const NavigationDestination(icon: Icon(Icons.flight_takeoff), label: '전체 운항'),
+              NavigationDestination(
+                icon: Badge(label: Text('${_todoKeys.length}'), child: const Icon(Icons.assignment_turned_in)),
+                label: 'MY JOB',
+              ),
+              const NavigationDestination(icon: Icon(Icons.timeline), label: '타임라인'),
+              const NavigationDestination(icon: Icon(Icons.grid_view_rounded), label: '주기장'),
+              const NavigationDestination(icon: Icon(Icons.settings), label: '설정'),
+            ],
+          ),
         ),
       ),
     );
